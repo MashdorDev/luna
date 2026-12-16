@@ -8,6 +8,7 @@ import (
 	"crypto/subtle"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -141,37 +142,61 @@ func (s *imapMailSearcher) search(ctx context.Context, words []string, since tim
 	criteria := &imap.SearchCriteria{Since: since, Text: words}
 	section := &imap.FetchItemBodySection{Peek: true, Partial: &imap.SectionPartial{Size: mailFetchCap}}
 	var messages []mailMessage
+	var failed []error
 	for _, folder := range folders {
-		if _, err := client.Select(folder, &imap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
-			return nil, fmt.Errorf("examining %s: %w", folder, err)
-		}
-		found, err := client.UIDSearch(criteria, nil).Wait()
+		found, err := searchMailFolder(client, folder, criteria, section, limit)
 		if err != nil {
-			return nil, fmt.Errorf("searching %s: %w", folder, err)
-		}
-		uids := found.AllUIDs()
-		if len(uids) == 0 {
+			// A cancelled or dropped search is not a broken folder: report it
+			if ctx.Err() != nil {
+				client.Logout().Wait()
+				return nil, fmt.Errorf("searching %s: %w", folder, ctx.Err())
+			}
+			// One broken folder should not hide hits from the others
+			slog.Warn("Mail search skipped a folder", "folder", folder, "error", err)
+			failed = append(failed, err)
 			continue
 		}
-		// UIDs grow with arrival, so the highest ones are the newest
-		slices.Sort(uids)
-		uids = uids[max(0, len(uids)-limit):]
-
-		fetched, err := client.Fetch(imap.UIDSetNum(uids...), &imap.FetchOptions{
-			UID: true, Envelope: true, InternalDate: true, BodySection: []*imap.FetchItemBodySection{section},
-		}).Collect()
-		if err != nil {
-			return nil, fmt.Errorf("fetching from %s: %w", folder, err)
-		}
-		for _, msg := range fetched {
-			messages = append(messages, mailMessageFrom(folder, msg, msg.FindBodySection(section)))
-		}
+		messages = append(messages, found...)
+	}
+	if len(failed) == len(folders) {
+		client.Logout().Wait()
+		return nil, errors.Join(failed...)
 	}
 	client.Logout().Wait()
 
 	slices.SortStableFunc(messages, func(a, b mailMessage) int { return b.Date.Compare(a.Date) })
 	if len(messages) > limit {
 		messages = messages[:limit]
+	}
+	return messages, nil
+}
+
+func searchMailFolder(client *imapclient.Client, folder string, criteria *imap.SearchCriteria,
+	section *imap.FetchItemBodySection, limit int) ([]mailMessage, error) {
+	if _, err := client.Select(folder, &imap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
+		return nil, fmt.Errorf("examining %s: %w", folder, err)
+	}
+	found, err := client.UIDSearch(criteria, nil).Wait()
+	if err != nil {
+		return nil, fmt.Errorf("searching %s: %w", folder, err)
+	}
+	uids := found.AllUIDs()
+	if len(uids) == 0 {
+		return nil, nil
+	}
+	// UIDs grow with arrival, so the highest ones are the newest
+	slices.Sort(uids)
+	uids = uids[max(0, len(uids)-limit):]
+
+	fetched, err := client.Fetch(imap.UIDSetNum(uids...), &imap.FetchOptions{
+		UID: true, Envelope: true, InternalDate: true, BodySection: []*imap.FetchItemBodySection{section},
+	}).Collect()
+	if err != nil {
+		return nil, fmt.Errorf("fetching from %s: %w", folder, err)
+	}
+	messages := make([]mailMessage, 0, len(fetched))
+	for _, msg := range fetched {
+		messages = append(messages, mailMessageFrom(folder, msg, msg.FindBodySection(section)))
 	}
 	return messages, nil
 }

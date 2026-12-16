@@ -8,7 +8,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -107,6 +109,7 @@ func TestIMAPMailSearcher(t *testing.T) {
 	appendMail("INBOX", testOtherMail)
 	appendMail("Archive", testHotelMail)
 	mem := imapmemserver.New()
+	var brokenFolders atomic.Pointer[[]string]
 	mem.AddUser(user)
 
 	tlsServer := httptest.NewUnstartedServer(nil)
@@ -118,7 +121,7 @@ func TestIMAPMailSearcher(t *testing.T) {
 	}
 	server := imapserver.New(&imapserver.Options{
 		NewSession: func(*imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {
-			return mem.NewSession(), nil, nil
+			return &flakySession{Session: mem.NewSession(), broken: &brokenFolders}, nil, nil
 		},
 		Caps:         imap.CapSet{imap.CapIMAP4rev1: {}},
 		InsecureAuth: true,
@@ -141,10 +144,34 @@ func TestIMAPMailSearcher(t *testing.T) {
 		t.Fatalf("no hits: got %+v, %v", got, err)
 	}
 
+	// A folder that cannot be opened is skipped, the others still answer
+	brokenFolders.Store(&[]string{"INBOX"})
+	if got, err := searcher.search(context.Background(), []string{"monterrey"}, since, 10); err != nil || len(got) != 1 || got[0].ID != "Archive:1" {
+		t.Fatalf("one folder broken: got %+v, %v", got, err)
+	}
+	brokenFolders.Store(&[]string{"INBOX", "Archive"})
+	if _, err := searcher.search(context.Background(), []string{"monterrey"}, since, 10); err == nil {
+		t.Fatal("all folders broken: want an error")
+	}
+	brokenFolders.Store(nil)
+
 	for _, folder := range []string{"INBOX", "Archive"} {
 		status, err := user.Status(folder, &imap.StatusOptions{NumUnseen: true})
 		if err != nil || *status.NumUnseen != 1 {
 			t.Errorf("%s: a message was marked read (%v)", folder, err)
 		}
 	}
+}
+
+// Fails EXAMINE on the folders listed in broken, to test a folder that cannot be opened
+type flakySession struct {
+	imapserver.Session
+	broken *atomic.Pointer[[]string]
+}
+
+func (s *flakySession) Select(name string, options *imap.SelectOptions) (*imap.SelectData, error) {
+	if b := s.broken.Load(); b != nil && slices.Contains(*b, name) {
+		return nil, &imap.Error{Type: imap.StatusResponseTypeNo, Text: "folder unavailable"}
+	}
+	return s.Session.Select(name, options)
 }

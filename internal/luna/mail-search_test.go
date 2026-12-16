@@ -1,7 +1,9 @@
 package luna
 
 import (
+	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -9,6 +11,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapserver"
+	"github.com/emersion/go-imap/v2/imapserver/imapmemserver"
 )
 
 type fakeMailSearcher struct {
@@ -72,5 +78,73 @@ func TestMailSearchDisabledWithoutEnv(t *testing.T) {
 	t.Setenv("LUNA_MAIL_API_TOKEN", "token")
 	if newMailSearchHandlerFromEnv() == nil {
 		t.Error("disabled with everything set")
+	}
+}
+
+const testHotelMail = "From: Hotel Monterrey <stay@hotel.example>\r\n" +
+	"Subject: Booking confirmed\r\n" +
+	"Content-Type: text/html; charset=utf-8\r\n\r\n" +
+	"<html><head><style>p{}</style></head><body><p>Monterrey hotel</p><script>alert(1)</script><p>Confirmation <b>MTY-778</b></p></body></html>\r\n"
+
+const testOtherMail = "From: news@shop.example\r\n" +
+	"Subject: Weekly deals\r\n" +
+	"\r\n" +
+	"Nothing about travel.\r\n"
+
+// Runs the IMAP code against an in-memory server over a loopback TLS listener
+func TestIMAPMailSearcher(t *testing.T) {
+	user := imapmemserver.NewUser("dor", "app-password")
+	for _, name := range []string{"INBOX", "Archive"} {
+		if err := user.Create(name, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	appendMail := func(folder, raw string) {
+		if _, err := user.Append(folder, bytes.NewReader([]byte(raw)), &imap.AppendOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	appendMail("INBOX", testOtherMail)
+	appendMail("Archive", testHotelMail)
+	mem := imapmemserver.New()
+	mem.AddUser(user)
+
+	tlsServer := httptest.NewUnstartedServer(nil)
+	tlsServer.StartTLS()
+	defer tlsServer.Close()
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: tlsServer.TLS.Certificates})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := imapserver.New(&imapserver.Options{
+		NewSession: func(*imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {
+			return mem.NewSession(), nil, nil
+		},
+		Caps:         imap.CapSet{imap.CapIMAP4rev1: {}},
+		InsecureAuth: true,
+	})
+	go server.Serve(ln)
+	defer server.Close()
+
+	searcher := &imapMailSearcher{
+		addr: ln.Addr().String(), user: "dor", password: "app-password",
+		tlsConfig: tlsServer.Client().Transport.(*http.Transport).TLSClientConfig,
+	}
+	since := time.Now().Add(-mailSearchWindow)
+	got, err := searcher.search(context.Background(), []string{"monterrey"}, time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), 10)
+	if err != nil || len(got) != 1 || got[0].ID != "Archive:1" || got[0].Subject != "Booking confirmed" ||
+		got[0].From != `"Hotel Monterrey" <stay@hotel.example>` || got[0].BodyText != "Monterrey hotel Confirmation MTY-778" {
+		t.Fatalf("got %+v", got)
+	}
+
+	if got, err := searcher.search(context.Background(), []string{"cruise"}, since, 10); err != nil || len(got) != 0 {
+		t.Fatalf("no hits: got %+v, %v", got, err)
+	}
+
+	for _, folder := range []string{"INBOX", "Archive"} {
+		status, err := user.Status(folder, &imap.StatusOptions{NumUnseen: true})
+		if err != nil || *status.NumUnseen != 1 {
+			t.Errorf("%s: a message was marked read (%v)", folder, err)
+		}
 	}
 }

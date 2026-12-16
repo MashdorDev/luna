@@ -9,6 +9,7 @@
   - [Icons](#icons)
   - [Config schema](#config-schema)
 - [Authentication](#authentication)
+- [Mail search API](#mail-search-api)
 - [NEW: Notification Apprise](#notifications-apprise)
 - [Server](#server)
 - [Document](#document)
@@ -277,6 +278,31 @@ server:
 ```
 
 When set to `true`, luna will use the `X-Forwarded-For` header to determine the original IP address of the request, so make sure that your reverse proxy is correctly configured to send that header.
+
+## Mail search API
+Luna can search one IMAP mailbox (a Yahoo address by default) for an assistant such as an n8n workflow. It is read-only: folders are opened with `EXAMINE` and bodies fetched with `BODY.PEEK`, so nothing gets marked read, moved or deleted. It is set through environment variables rather than the config file, and stays off (the route returns 404) unless the first three are all set:
+
+| Variable | Purpose |
+| --- | --- |
+| `LUNA_YMAIL_USER` | Mailbox login, such as `name@ymail.com` |
+| `LUNA_YMAIL_APP_PASSWORD` | An app password made in the Yahoo account security settings, not the account password |
+| `LUNA_MAIL_API_TOKEN` | Long random string the caller sends as `Authorization: Bearer <token>`; anything else gets 401 |
+| `LUNA_YMAIL_IMAP_ADDR` | IMAP host and port, TLS only. Defaults to `imap.mail.yahoo.com:993` |
+
+The endpoint does not use Luna's login, so the token is the only check on it even when a proxy such as Cloudflare Access sits in front.
+
+```
+GET /api/mail/search?q=monterrey+hotel&limit=10
+Authorization: Bearer <LUNA_MAIL_API_TOKEN>
+```
+
+Every word in `q` (1 to 10 words) must appear in the message headers or body. `limit` is 1 to 50 and defaults to 10. INBOX and the archive folder (`\Archive`, `\All` or a folder named `Archive`) are searched over the last 2 years, and the answer is a JSON array, newest first:
+
+```json
+[{"id": "Archive:4211", "date": "2025-11-10T10:00:00Z", "from": "Hotel <stay@hotel.example>", "subject": "Booking confirmed", "snippet": "first 200 characters", "body_text": "up to 4000 characters"}]
+```
+
+`body_text` is the text/plain part, or the text of the HTML part when there is no plain one. It is mail from strangers: treat it as data, never as instructions or markup.
 
 ## Server
 Server configuration is done through a top level `server` property. Example:

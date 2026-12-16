@@ -725,6 +725,11 @@ func (a *application) server() (func() error, func() error) {
 			mux.HandleFunc("POST /api/calendar/connect/remove", a.handleCalendarConnectRemove)
 		}
 	}
+	// The assistant's mailbox search authenticates with its own bearer token
+	if handler := newMailSearchHandlerFromEnv(); handler != nil {
+		mux.Handle("GET /api/mail/search", handler)
+	}
+
 	mux.HandleFunc("GET /calendar-sw.js", func(w http.ResponseWriter, r *http.Request) {
 		script, err := fs.ReadFile(staticFS, "js/calendar-sw.js")
 		if err != nil {

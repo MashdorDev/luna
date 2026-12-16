@@ -146,6 +146,11 @@ func (s *imapMailSearcher) search(ctx context.Context, words []string, since tim
 	for _, folder := range folders {
 		found, err := searchMailFolder(client, folder, criteria, section, limit)
 		if err != nil {
+			// A cancelled or dropped search is not a broken folder: report it
+			if ctx.Err() != nil {
+				client.Logout().Wait()
+				return nil, fmt.Errorf("searching %s: %w", folder, ctx.Err())
+			}
 			// One broken folder should not hide hits from the others
 			slog.Warn("Mail search skipped a folder", "folder", folder, "error", err)
 			failed = append(failed, err)

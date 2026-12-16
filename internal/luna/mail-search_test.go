@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -108,7 +109,7 @@ func TestIMAPMailSearcher(t *testing.T) {
 	appendMail("INBOX", testOtherMail)
 	appendMail("Archive", testHotelMail)
 	mem := imapmemserver.New()
-	var brokenFolders []string
+	var brokenFolders atomic.Pointer[[]string]
 	mem.AddUser(user)
 
 	tlsServer := httptest.NewUnstartedServer(nil)
@@ -144,15 +145,15 @@ func TestIMAPMailSearcher(t *testing.T) {
 	}
 
 	// A folder that cannot be opened is skipped, the others still answer
-	brokenFolders = []string{"INBOX"}
+	brokenFolders.Store(&[]string{"INBOX"})
 	if got, err := searcher.search(context.Background(), []string{"monterrey"}, since, 10); err != nil || len(got) != 1 || got[0].ID != "Archive:1" {
 		t.Fatalf("one folder broken: got %+v, %v", got, err)
 	}
-	brokenFolders = []string{"INBOX", "Archive"}
+	brokenFolders.Store(&[]string{"INBOX", "Archive"})
 	if _, err := searcher.search(context.Background(), []string{"monterrey"}, since, 10); err == nil {
 		t.Fatal("all folders broken: want an error")
 	}
-	brokenFolders = nil
+	brokenFolders.Store(nil)
 
 	for _, folder := range []string{"INBOX", "Archive"} {
 		status, err := user.Status(folder, &imap.StatusOptions{NumUnseen: true})
@@ -165,11 +166,11 @@ func TestIMAPMailSearcher(t *testing.T) {
 // Fails EXAMINE on the folders listed in broken, to test a folder that cannot be opened
 type flakySession struct {
 	imapserver.Session
-	broken *[]string
+	broken *atomic.Pointer[[]string]
 }
 
 func (s *flakySession) Select(name string, options *imap.SelectOptions) (*imap.SelectData, error) {
-	if slices.Contains(*s.broken, name) {
+	if b := s.broken.Load(); b != nil && slices.Contains(*b, name) {
 		return nil, &imap.Error{Type: imap.StatusResponseTypeNo, Text: "folder unavailable"}
 	}
 	return s.Session.Select(name, options)

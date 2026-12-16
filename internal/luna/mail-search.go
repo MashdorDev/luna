@@ -17,10 +17,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
+	"github.com/emersion/go-message"
 	_ "github.com/emersion/go-message/charset"
 	"github.com/emersion/go-message/mail"
 	"golang.org/x/net/html"
@@ -101,16 +103,20 @@ type imapMailSearcher struct {
 	addr, user, password string
 	// nil in production; tests trust their own certificate
 	tlsConfig *tls.Config
+	mu        sync.Mutex
 }
 
 func (s *imapMailSearcher) search(ctx context.Context, words []string, since time.Time, limit int) ([]mailMessage, error) {
-	client, err := imapclient.DialTLS(s.addr, &imapclient.Options{
-		Dialer:    &net.Dialer{Timeout: 10 * time.Second},
-		TLSConfig: s.tlsConfig,
-	})
+	// One session at a time, so a retrying caller cannot pile up logins on the app password
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	dialer := &tls.Dialer{NetDialer: &net.Dialer{Timeout: 10 * time.Second}, Config: s.tlsConfig}
+	conn, err := dialer.DialContext(ctx, "tcp", s.addr)
 	if err != nil {
 		return nil, fmt.Errorf("dialing: %w", err)
 	}
+	client := imapclient.New(conn, nil)
 	// Closing the connection is the only way to cut a command short
 	stop := context.AfterFunc(ctx, func() { client.Close() })
 	defer stop()
@@ -189,14 +195,15 @@ func mailMessageFrom(folder string, msg *imapclient.FetchMessageBuffer, raw []by
 // Plain text of a raw message: the first text/plain part, else the first text/html part
 // reduced to its text. A message cut off by the fetch cap gives what was read.
 func mailBodyText(raw []byte) string {
+	// An unknown charset still yields the part, undecoded
 	reader, err := mail.CreateReader(bytes.NewReader(raw))
-	if err != nil {
+	if err != nil && !message.IsUnknownCharset(err) {
 		return ""
 	}
 	var htmlText string
 	for {
 		part, err := reader.NextPart()
-		if err != nil {
+		if err != nil && (part == nil || !message.IsUnknownCharset(err)) {
 			break
 		}
 		header, ok := part.Header.(*mail.InlineHeader)

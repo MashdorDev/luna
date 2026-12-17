@@ -62,8 +62,11 @@ type mailMessage struct {
 type mailQuery struct {
 	raw   string
 	words []string
-	since time.Time
-	limit int
+	// The query had OR, so IMAP matches any of the words rather than all of them
+	anyWord bool
+	unread  bool
+	since   time.Time
+	limit   int
 }
 
 type mailSearcher interface {
@@ -166,6 +169,7 @@ func newMailSearchHandler(token string, list mailSourceList) http.Handler {
 		}
 		wg.Wait()
 
+		failures := 0
 		for i, source := range sources {
 			if err := failed[i]; err != nil {
 				// One bad account never fails the search; the detail stays in the log
@@ -175,6 +179,7 @@ func newMailSearchHandler(token string, list mailSourceList) http.Handler {
 					reason = "timed out"
 				}
 				response.Errors = append(response.Errors, mailAccountError{Account: source.account, Error: reason})
+				failures++
 				continue
 			}
 			for _, message := range found[i] {
@@ -182,7 +187,7 @@ func newMailSearchHandler(token string, list mailSourceList) http.Handler {
 				response.Results = append(response.Results, message)
 			}
 		}
-		if len(sources) > 0 && len(response.Errors) == len(sources) {
+		if len(sources) > 0 && failures == len(sources) {
 			http.Error(w, "mail search failed", http.StatusBadGateway)
 			return
 		}
@@ -197,7 +202,7 @@ func newMailSearchHandler(token string, list mailSourceList) http.Handler {
 
 // Splits a Gmail query into what IMAP can use: the plain words, from:, to: and
 // subject: values as words, and newer_than: or after: as the SINCE date. Other
-// operators only reach Gmail.
+// operators only reach Gmail, apart from is:unread. With OR anywhere, IMAP matches any word.
 func parseMailQuery(raw string, now time.Time) (mailQuery, bool) {
 	fields := strings.Fields(raw)
 	if len(fields) == 0 || len(fields) > 20 {
@@ -215,6 +220,9 @@ func parseMailQuery(raw string, now time.Time) (mailQuery, bool) {
 		}
 	}
 	for _, field := range fields {
+		if field == "OR" {
+			query.anyWord = true
+		}
 		if strings.HasPrefix(field, "-") || field == "OR" || field == "AND" {
 			continue
 		}
@@ -227,6 +235,8 @@ func parseMailQuery(raw string, now time.Time) (mailQuery, bool) {
 		switch key {
 		case "from", "to", "cc", "subject":
 			addWords(value)
+		case "is":
+			query.unread = query.unread || strings.EqualFold(value, "unread")
 		case "newer_than":
 			value = strings.Trim(value, `"()`)
 			n, err := strconv.Atoi(value[:max(0, len(value)-1)])
@@ -295,6 +305,17 @@ func (s *imapMailSearcher) search(ctx context.Context, query mailQuery) ([]mailM
 	}
 
 	criteria := &imap.SearchCriteria{Since: query.since, Text: query.words}
+	if query.anyWord && len(query.words) > 1 {
+		criteria.Text = nil
+		anyOf := imap.SearchCriteria{Text: query.words[:1]}
+		for _, word := range query.words[1:] {
+			anyOf = imap.SearchCriteria{Or: [][2]imap.SearchCriteria{{anyOf, {Text: []string{word}}}}}
+		}
+		criteria.And(&anyOf)
+	}
+	if query.unread {
+		criteria.NotFlag = []imap.Flag{imap.FlagSeen}
+	}
 	section := &imap.FetchItemBodySection{Peek: true, Partial: &imap.SectionPartial{Size: mailFetchCap}}
 	var messages []mailMessage
 	var failed []error

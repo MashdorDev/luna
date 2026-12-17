@@ -92,6 +92,18 @@ func TestMailSearchHandler(t *testing.T) {
 		t.Errorf("no query: got %d", w.Code)
 	}
 
+	// An unreadable account store is listed, and the mailboxes that answer still count
+	unreadable := newMailSearchHandler("s3cret", func() ([]mailSource, []string, error) {
+		return []mailSource{{"dor@ymail.com", yahoo}}, nil, errors.New("store")
+	})
+	r := httptest.NewRequest("GET", "/api/mail/search?q=a", nil)
+	r.Header.Set("Authorization", "Bearer s3cret")
+	rec := httptest.NewRecorder()
+	unreadable.ServeHTTP(rec, r)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"account":"google"`) || !strings.Contains(rec.Body.String(), "INBOX:7") {
+		t.Errorf("unreadable store: %d %s", rec.Code, rec.Body)
+	}
+
 	// Every mailbox failing is a failed search
 	yahoo.err, gmail.err = errors.New("imap down"), errors.New("gmail down")
 	if w, _ := get("/api/mail/search?q=a", "Bearer s3cret"); w.Code != http.StatusBadGateway || strings.Contains(w.Body.String(), "imap down") {
@@ -128,6 +140,9 @@ func TestParseMailQuery(t *testing.T) {
 		{"to:(ana) newer_than:1y newer_than:bad", "ana", now.AddDate(-1, 0, 0)},
 	} {
 		got, ok := parseMailQuery(tc.q, now)
+		if wantAny := strings.Contains(tc.q, " OR "); got.anyWord != wantAny || got.unread != strings.Contains(tc.q, "is:unread") {
+			t.Errorf("%q: anyWord %v unread %v", tc.q, got.anyWord, got.unread)
+		}
 		if !ok || got.raw != tc.q || strings.Join(got.words, ",") != tc.words || !got.since.Equal(tc.since) {
 			t.Errorf("%q: got %v %+v", tc.q, ok, got)
 		}
@@ -216,6 +231,9 @@ func TestIMAPMailSearcher(t *testing.T) {
 
 	if got, err := searcher.search(context.Background(), mailQuery{words: []string{"cruise"}, since: since, limit: 10}); err != nil || len(got) != 0 {
 		t.Fatalf("no hits: got %+v, %v", got, err)
+	}
+	if got, err := searcher.search(context.Background(), mailQuery{words: []string{"cruise", "monterrey", "deals"}, anyWord: true, unread: true, since: since, limit: 10}); err != nil || len(got) != 2 {
+		t.Fatalf("any word: got %+v, %v", got, err)
 	}
 
 	// A folder that cannot be opened is skipped, the others still answer

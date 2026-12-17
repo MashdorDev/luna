@@ -296,7 +296,7 @@ GET /api/mail/search?q=from:sam+newer_than:7d&limit=10&account=name@gmail.com
 Authorization: Bearer <LUNA_MAIL_API_TOKEN>
 ```
 
-`q` is a Gmail search query of 1 to 20 terms, sent whole to Gmail. IMAP gets the plain words plus the values of `from:`, `to:`, `cc:` and `subject:` (all must appear in the headers or body), and a SINCE date from `newer_than:Nd`/`Nm`/`Ny` or `after:YYYY/MM/DD`, else the last 2 years; other operators are dropped for IMAP. `limit` is 1 to 50 and defaults to 10. `account` limits the search to one mailbox. Mailboxes are searched in parallel with 20 seconds each, and the newest `limit` results across all of them come back:
+`q` is a Gmail search query of 1 to 20 terms, sent whole to Gmail. IMAP gets the plain words plus the values of `from:`, `to:`, `cc:` and `subject:` (all must appear in the headers or body), and a SINCE date from `newer_than:Nd`/`Nm`/`Ny` or `after:YYYY/MM/DD`, else the last 2 years. `is:unread` limits IMAP to unread mail, an `OR` anywhere makes IMAP match any of the words, and other operators are dropped for IMAP. `limit` is 1 to 50 and defaults to 10. `account` limits the search to one mailbox. Mailboxes are searched in parallel with 20 seconds each, and the newest `limit` results across all of them come back:
 
 ```json
 {"results": [{"account": "name@gmail.com", "id": "18c2f", "thread_id": "18c2e", "date": "2026-12-15T10:00:00Z", "from": "Sam <sam@x.org>", "to": "name@gmail.com", "subject": "Lunch", "unread": true, "snippet": "first 200 characters", "body_text": "up to 4000 characters", "dor_replied_last": false}],

@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -20,12 +22,81 @@ import (
 
 var mailGmailAPI = "https://gmail.googleapis.com/gmail/v1/users/me"
 
-// Parallel message and thread reads per account, kept under Gmail's per-user rate limit
-const mailGmailParallel = 8
+// Gmail calls in flight per account, shared by every search running on it. Gmail
+// allows 250 quota units a second per user; a message read costs 5 and a thread
+// read 10, so 8 parallel calls per search, and two searches at once, went over.
+const mailGmailParallel = 4
+
+// How long to wait before the one retry of a rate-limited call, unless Google says
+var mailGmailBackoff = time.Second
+
+// The longest Retry-After honored before giving up on the retry
+const mailGmailMaxBackoff = 5 * time.Second
+
+var mailGmailSlots sync.Map // lowercased account -> chan struct{}
+
+func gmailAccountSlots(account string) chan struct{} {
+	slots, _ := mailGmailSlots.LoadOrStore(strings.ToLower(account), make(chan struct{}, mailGmailParallel))
+	return slots.(chan struct{})
+}
 
 // One Google account searched through the Gmail API with the full Gmail query
 type gmailSearcher struct {
-	token func(ctx context.Context) (string, error)
+	account string
+	token   func(ctx context.Context) (string, error)
+}
+
+// A Gmail API error with Google's own reason and message from the response body
+type gmailError struct {
+	status     int
+	reason     string
+	message    string
+	retryAfter time.Duration
+}
+
+func (e *gmailError) Error() string {
+	text := fmt.Sprintf("HTTP %d", e.status)
+	if e.reason != "" {
+		text += " " + e.reason
+	}
+	if e.message != "" {
+		text += ": " + e.message
+	}
+	return text
+}
+
+// rateLimited is true for the errors Gmail returns when a user's quota is used up
+func (e *gmailError) rateLimited() bool {
+	return e.status == http.StatusTooManyRequests ||
+		(e.status == http.StatusForbidden && (e.reason == "rateLimitExceeded" || e.reason == "userRateLimitExceeded"))
+}
+
+func gmailFetch(request *http.Request) (gjson.Result, error) {
+	response, err := cockpitHTTPClient.Do(request)
+	if err != nil {
+		return gjson.Result{}, err
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<24))
+	if err != nil {
+		return gjson.Result{}, err
+	}
+	if response.StatusCode != http.StatusOK {
+		data := gjson.ParseBytes(body)
+		failure := &gmailError{
+			status:  response.StatusCode,
+			reason:  cmp.Or(data.Get("error.errors.0.reason").String(), data.Get("error.status").String()),
+			message: truncateRunes(data.Get("error.message").String(), 200),
+		}
+		if seconds, err := strconv.Atoi(response.Header.Get("Retry-After")); err == nil && seconds >= 0 {
+			failure.retryAfter = time.Duration(seconds) * time.Second
+		}
+		return gjson.Result{}, failure
+	}
+	if !gjson.ValidBytes(body) {
+		return gjson.Result{}, errors.New("invalid JSON")
+	}
+	return gjson.ParseBytes(body), nil
 }
 
 // mailSources lists the connected Google accounts with mail access, and those without it
@@ -51,7 +122,7 @@ func (connect *calendarConnect) mailSources() (sources []mailSource, skipped []s
 			skipped = append(skipped, email)
 			continue
 		}
-		sources = append(sources, mailSource{account: email, searcher: &gmailSearcher{token: func(ctx context.Context) (string, error) {
+		sources = append(sources, mailSource{account: email, searcher: &gmailSearcher{account: email, token: func(ctx context.Context) (string, error) {
 			token, _, err := connect.accessToken(ctx, email)
 			return token, err
 		}}})
@@ -64,13 +135,43 @@ func (s *gmailSearcher) search(ctx context.Context, query mailQuery) ([]mailMess
 	if err != nil {
 		return nil, err
 	}
-	get := func(path string, params url.Values) (gjson.Result, error) {
+	slots := gmailAccountSlots(s.account)
+	fetch := func(path string, params url.Values) (gjson.Result, error) {
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			return gjson.Result{}, ctx.Err()
+		}
+		defer func() { <-slots }()
 		request, err := http.NewRequestWithContext(ctx, "GET", mailGmailAPI+path+"?"+params.Encode(), nil)
 		if err != nil {
 			return gjson.Result{}, err
 		}
 		request.Header.Set("Authorization", "Bearer "+token)
-		return cockpitFetch(request)
+		return gmailFetch(request)
+	}
+	// A rate-limited call is tried once more after a pause, outside the account's slots.
+	// One warning per search, however many of its calls were limited.
+	var warnOnce sync.Once
+	get := func(path string, params url.Values) (gjson.Result, error) {
+		data, err := fetch(path, params)
+		var failure *gmailError
+		if !errors.As(err, &failure) || !failure.rateLimited() {
+			return data, err
+		}
+		wait := cmp.Or(failure.retryAfter, mailGmailBackoff)
+		if wait > mailGmailMaxBackoff {
+			return data, err
+		}
+		warnOnce.Do(func() {
+			slog.Warn("Gmail rate limited, retrying", "account", s.account, "path", strings.SplitN(path, "/", 3)[1], "error", err.Error(), "wait", wait)
+		})
+		select {
+		case <-time.After(wait):
+		case <-ctx.Done():
+			return data, err
+		}
+		return fetch(path, params)
 	}
 
 	list, err := get("/messages", url.Values{"q": {query.raw}, "maxResults": {strconv.Itoa(query.limit)}})
@@ -93,13 +194,10 @@ func (s *gmailSearcher) search(ctx context.Context, query mailQuery) ([]mailMess
 	}
 	repliedLast := make([]*bool, len(threads))
 	var wg sync.WaitGroup
-	slots := make(chan struct{}, mailGmailParallel)
 	run := func(work func()) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			slots <- struct{}{}
-			defer func() { <-slots }()
 			work()
 		}()
 	}

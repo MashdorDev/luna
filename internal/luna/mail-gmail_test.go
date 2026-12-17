@@ -3,10 +3,15 @@ package luna
 import (
 	"context"
 	"encoding/base64"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestGmailSearcher(t *testing.T) {
@@ -90,5 +95,77 @@ func TestCalendarConnectMailSources(t *testing.T) {
 	if err != nil || len(sources) != 2 || sources[0].account != "dor@gmail.com" || sources[1].account != "Both@x.org" ||
 		len(skipped) != 1 || skipped[0] != "old@x.org" {
 		t.Fatalf("sources %+v skipped %v %v", sources, skipped, err)
+	}
+}
+
+func TestGmailSearcherRateLimit(t *testing.T) {
+	mailGmailBackoff = time.Millisecond
+	defer func() { mailGmailBackoff = time.Second }()
+	var lists atomic.Int32
+	reason := "userRateLimitExceeded"
+	gmail := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/messages" && lists.Add(1) == 1 {
+			w.WriteHeader(http.StatusForbidden)
+			w.Write([]byte(`{"error":{"code":403,"message":"User-rate limit exceeded.","errors":[{"reason":"` + reason + `"}]}}`))
+			return
+		}
+		w.Write([]byte(`{"messages":[]}`))
+	}))
+	defer gmail.Close()
+	mailGmailAPI = gmail.URL
+	defer func() { mailGmailAPI = "https://gmail.googleapis.com/gmail/v1/users/me" }()
+	searcher := &gmailSearcher{account: "rate@x.org", token: func(ctx context.Context) (string, error) { return "access", nil }}
+
+	// A rate-limit 403 is retried once and the search goes through
+	if _, err := searcher.search(t.Context(), mailQuery{raw: "x", limit: 5}); err != nil || lists.Load() != 2 {
+		t.Fatalf("rate limit: %v after %d lists", err, lists.Load())
+	}
+
+	// Any other 403 fails at once, with Google's reason and message in the error
+	lists.Store(0)
+	reason = "insufficientPermissions"
+	_, err := searcher.search(t.Context(), mailQuery{raw: "x", limit: 5})
+	if err == nil || lists.Load() != 1 || !strings.Contains(err.Error(), "HTTP 403 insufficientPermissions: User-rate limit exceeded.") {
+		t.Fatalf("other 403: %v after %d lists", err, lists.Load())
+	}
+}
+
+func TestGmailSearcherSharesAccountSlots(t *testing.T) {
+	var inFlight, peak atomic.Int32
+	gmail := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		now := inFlight.Add(1)
+		defer inFlight.Add(-1)
+		for old := peak.Load(); now > old && !peak.CompareAndSwap(old, now); old = peak.Load() {
+		}
+		time.Sleep(5 * time.Millisecond)
+		if r.URL.Path == "/messages" {
+			var items []string
+			for i := range 10 {
+				items = append(items, fmt.Sprintf(`{"id":"m%d","threadId":"t%d"}`, i, i))
+			}
+			w.Write([]byte(`{"messages":[` + strings.Join(items, ",") + `]}`))
+			return
+		}
+		w.Write([]byte(`{"id":"m","threadId":"t","messages":[]}`))
+	}))
+	defer gmail.Close()
+	mailGmailAPI = gmail.URL
+	defer func() { mailGmailAPI = "https://gmail.googleapis.com/gmail/v1/users/me" }()
+
+	// Two searches on one account at once still keep to the account's cap
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			searcher := &gmailSearcher{account: "Busy@x.org", token: func(ctx context.Context) (string, error) { return "access", nil }}
+			if _, err := searcher.search(t.Context(), mailQuery{raw: "x", limit: 10}); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if peak.Load() > mailGmailParallel {
+		t.Errorf("%d calls in flight, cap is %d", peak.Load(), mailGmailParallel)
 	}
 }

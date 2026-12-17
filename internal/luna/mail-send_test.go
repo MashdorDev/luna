@@ -113,7 +113,7 @@ func TestMailSendGmailReply(t *testing.T) {
 	}
 	if msg.Header.Get("In-Reply-To") != "<abc@mail.gmail.com>" ||
 		msg.Header.Get("References") != "<root@mail.gmail.com> <abc@mail.gmail.com>" ||
-		msg.Header.Get("From") != "dor@gmail.com" || msg.Header.Get("To") != `"Avi" <avi@example.com>` {
+		msg.Header.Get("From") != `"Dor Zairi" <dor@gmail.com>` || msg.Header.Get("To") != `"Avi" <avi@example.com>` {
 		t.Errorf("headers %v", msg.Header)
 	}
 	body, _ := io.ReadAll(base64.NewDecoder(base64.StdEncoding, msg.Body))

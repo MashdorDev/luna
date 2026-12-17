@@ -111,7 +111,7 @@ func TestCalendarConnectFlowAddsAndRemovesCalendars(t *testing.T) {
 	start := do("POST", "http://luna.test/api/calendar/connect/start", url.Values{"app": {"0"}, "back": {"/calendar"}}, nil, "http://luna.test")
 	location, _ := url.Parse(start.Header().Get("Location"))
 	state := location.Query().Get("state")
-	if start.Code != http.StatusSeeOther || state == "" || location.Query().Get("client_id") != "web-id" || !strings.Contains(location.Query().Get("scope"), "calendar.events") {
+	if start.Code != http.StatusSeeOther || state == "" || location.Query().Get("client_id") != "web-id" || !strings.Contains(location.Query().Get("scope"), "auth/calendar") {
 		t.Fatalf("start: %d %s", start.Code, location)
 	}
 	cookie := start.Result().Cookies()[0]
@@ -211,7 +211,7 @@ func TestCalendarReconnectAddsMailAndKeepsCalendars(t *testing.T) {
 				w.Write([]byte(`{"access_token":"fresh-` + r.Form.Get("refresh_token") + `","expires_in":3600}`))
 				return
 			}
-			w.Write([]byte(`{"access_token":"access","refresh_token":"mail-refresh","scope":"` + calendarGmailSend + ` https://www.googleapis.com/auth/calendar.events ` + calendarGmailRead + `"}`))
+			w.Write([]byte(`{"access_token":"access","refresh_token":"mail-refresh","scope":"https://www.googleapis.com/auth/calendar ` + calendarGmailFull + `"}`))
 		case "/users/me/calendarList":
 			w.Write([]byte(`{"items":[{"id":"sam@x.org","summary":"sam@x.org","primary":true}]}`))
 		default:
@@ -270,7 +270,7 @@ func TestCalendarReconnectAddsMailAndKeepsCalendars(t *testing.T) {
 
 	start := do("http://luna.test/api/calendar/connect/start", url.Values{"app": {"0"}}, nil)
 	location, _ := url.Parse(start.Header().Get("Location"))
-	if scope := location.Query().Get("scope"); !strings.Contains(scope, calendarGmailRead) || !strings.Contains(scope, calendarGmailSend) {
+	if scope := location.Query().Get("scope"); !strings.Contains(scope, calendarGmailFull) {
 		t.Fatalf("scope %q", scope)
 	}
 	state, cookie := location.Query().Get("state"), start.Result().Cookies()[0]
@@ -294,5 +294,23 @@ func TestCalendarReconnectAddsMailAndKeepsCalendars(t *testing.T) {
 	}
 	if _, _, err := hub.connect.accessToken(t.Context(), "nobody@x.org"); err == nil {
 		t.Fatal("unknown account gave a token")
+	}
+}
+
+func TestCalendarAccountMailScopes(t *testing.T) {
+	for _, c := range []struct {
+		scopes             []string
+		hasMail, canModify bool
+	}{
+		{nil, false, false},
+		{[]string{calendarGmailRead}, false, false},
+		{[]string{calendarGmailRead, calendarGmailSend}, true, false},
+		{[]string{calendarGmailModify}, true, true},
+		{[]string{calendarGmailFull}, true, true},
+	} {
+		account := calendarAccount{Scopes: c.scopes}
+		if account.hasMail() != c.hasMail || account.canModifyMail() != c.canModify {
+			t.Errorf("%v: hasMail %v canModifyMail %v", c.scopes, account.hasMail(), account.canModifyMail())
+		}
 	}
 }

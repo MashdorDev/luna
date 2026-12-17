@@ -38,19 +38,24 @@ const (
 	calendarTasksID       = "@tasks"
 )
 
+// Dor asked for full access to every Google service Sol may use (2026-12-17), so later
+// features need no new sign-in. Accounts connected before keep their narrower grant.
 var calendarConnectScopes = []string{
-	"https://www.googleapis.com/auth/calendar.readonly",
-	"https://www.googleapis.com/auth/calendar.events",
-	"https://www.googleapis.com/auth/contacts.readonly",
+	calendarGmailFull,
+	"https://www.googleapis.com/auth/calendar",
+	"https://www.googleapis.com/auth/contacts",
 	"https://www.googleapis.com/auth/contacts.other.readonly",
-	"https://www.googleapis.com/auth/tasks.readonly",
-	calendarGmailRead,
-	calendarGmailSend,
+	"https://www.googleapis.com/auth/tasks",
+	"https://www.googleapis.com/auth/drive",
+	"https://www.googleapis.com/auth/documents",
+	"https://www.googleapis.com/auth/spreadsheets",
 }
 
 const (
-	calendarGmailRead = "https://www.googleapis.com/auth/gmail.readonly"
-	calendarGmailSend = "https://www.googleapis.com/auth/gmail.send"
+	calendarGmailFull   = "https://mail.google.com/"
+	calendarGmailModify = "https://www.googleapis.com/auth/gmail.modify"
+	calendarGmailRead   = "https://www.googleapis.com/auth/gmail.readonly"
+	calendarGmailSend   = "https://www.googleapis.com/auth/gmail.send"
 )
 
 var calendarGoogleAuthURL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -116,13 +121,32 @@ type calendarAccount struct {
 	Scopes []string `json:"scopes,omitempty"`
 }
 
-// hasMail is true when the key may both read and send the account's mail
+// hasMail is true when the key may both read and send the account's mail. Full Gmail
+// access and gmail.modify each cover both; older accounts hold readonly and send.
 func (account calendarAccount) hasMail() bool {
-	return slices.Contains(account.Scopes, calendarGmailRead) && slices.Contains(account.Scopes, calendarGmailSend)
+	return account.canModifyMail() ||
+		slices.Contains(account.Scopes, calendarGmailRead) && slices.Contains(account.Scopes, calendarGmailSend)
+}
+
+// canModifyMail is true when the key may change labels, such as marking mail read
+func (account calendarAccount) canModifyMail() bool {
+	return slices.Contains(account.Scopes, calendarGmailFull) || slices.Contains(account.Scopes, calendarGmailModify)
+}
+
+// mailRank orders two stored keys for one address: one that may modify mail beats one
+// that may only read and send, which beats one without mail
+func (account calendarAccount) mailRank() int {
+	switch {
+	case account.canModifyMail():
+		return 2
+	case account.hasMail():
+		return 1
+	}
+	return 0
 }
 
 // accessToken trades a stored account's key for a fresh access token, for the mail
-// endpoints. With the same address under two apps, the one that may read mail wins.
+// endpoints. With the same address under two apps, the one with the most mail access wins.
 func (connect *calendarConnect) accessToken(ctx context.Context, email string) (token string, hasMail bool, err error) {
 	store, err := connect.load()
 	if err != nil {
@@ -132,7 +156,7 @@ func (connect *calendarConnect) accessToken(ctx context.Context, email string) (
 	var app calendarConnectApp
 	for i, account := range store.Accounts {
 		known, ok := connect.app(account.ClientID)
-		if !ok || !strings.EqualFold(account.Email, email) || (found != nil && found.hasMail()) {
+		if !ok || !strings.EqualFold(account.Email, email) || (found != nil && found.mailRank() >= account.mailRank()) {
 			continue
 		}
 		found, app = &store.Accounts[i], known

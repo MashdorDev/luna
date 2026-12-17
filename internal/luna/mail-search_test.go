@@ -316,6 +316,13 @@ func TestIMAPMailSearcher(t *testing.T) {
 		}
 	}
 
+	// A refusal with a code other than NONEXISTENT is a provider failure, not a missing message
+	brokenFolders.Store(&[]string{"Archive"})
+	if _, err := searcher.message(context.Background(), "Archive:1"); err == nil || errors.Is(err, errMailNotFound) {
+		t.Errorf("unavailable folder: want a failure, got %v", err)
+	}
+	brokenFolders.Store(nil)
+
 	for _, folder := range []string{"INBOX", "Archive"} {
 		status, err := user.Status(folder, &imap.StatusOptions{NumUnseen: true})
 		if err != nil || *status.NumUnseen != 1 {
@@ -332,7 +339,7 @@ type flakySession struct {
 
 func (s *flakySession) Select(name string, options *imap.SelectOptions) (*imap.SelectData, error) {
 	if b := s.broken.Load(); b != nil && slices.Contains(*b, name) {
-		return nil, &imap.Error{Type: imap.StatusResponseTypeNo, Text: "folder unavailable"}
+		return nil, &imap.Error{Type: imap.StatusResponseTypeNo, Code: imap.ResponseCodeUnavailable, Text: "folder unavailable"}
 	}
 	return s.Session.Select(name, options)
 }

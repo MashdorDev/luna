@@ -366,7 +366,9 @@ func (s *imapMailSearcher) message(ctx context.Context, id string) (mailMessage,
 
 	if _, err := client.Select(folder, &imap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
 		var refused *imap.Error
-		if errors.As(err, &refused) && refused.Type == imap.StatusResponseTypeNo {
+		// A missing folder is NO with NONEXISTENT or no code; UNAVAILABLE and the rest are failures
+		if errors.As(err, &refused) && refused.Type == imap.StatusResponseTypeNo &&
+			(refused.Code == "" || refused.Code == imap.ResponseCodeNonExistent) {
 			return mailMessage{}, errMailNotFound
 		}
 		return mailMessage{}, fmt.Errorf("examining %s: %w", folder, err)

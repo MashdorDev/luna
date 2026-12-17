@@ -725,7 +725,7 @@ func (a *application) server() (func() error, func() error) {
 			mux.HandleFunc("POST /api/calendar/connect/remove", a.handleCalendarConnectRemove)
 		}
 	}
-	// The assistant's mail search and send authenticate with their own bearer token
+	// The assistant's mail search, read marking and send authenticate with their own bearer token
 	var connect *calendarConnect
 	if a.calendar != nil {
 		connect = a.calendar.connect
@@ -733,6 +733,7 @@ func (a *application) server() (func() error, func() error) {
 	if handler := newMailSearchHandlerFromEnv(connect); handler != nil {
 		mux.Handle("GET /api/mail/search", handler)
 		mux.Handle("GET /api/mail/message", handler)
+		mux.Handle("POST /api/mail/read", handler)
 	}
 	if handler := newMailSendHandlerFromEnv(connect); handler != nil {
 		mux.Handle("POST /api/mail/send", handler)

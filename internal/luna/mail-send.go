@@ -29,7 +29,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/emersion/go-imap/v2"
-	"github.com/emersion/go-imap/v2/imapclient"
 )
 
 // Sends one message from a connected account when n8n asks. Luna never decides to
@@ -406,20 +405,12 @@ func (s *imapMailSearcher) replyHeaders(ctx context.Context, id string) (mailRep
 	if sep < 1 || err != nil || uid == 0 {
 		return mailReplyHeaders{}, errMailNoOriginal
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	dialer := &tls.Dialer{NetDialer: &net.Dialer{Timeout: 10 * time.Second}, Config: s.tlsConfig}
-	conn, err := dialer.DialContext(ctx, "tcp", s.addr)
+	defer s.lock()()
+	client, done, err := s.login(ctx)
 	if err != nil {
-		return mailReplyHeaders{}, fmt.Errorf("dialing: %w", err)
+		return mailReplyHeaders{}, err
 	}
-	client := imapclient.New(conn, nil)
-	stop := context.AfterFunc(ctx, func() { client.Close() })
-	defer stop()
-	defer client.Close()
-	if err := client.Login(s.user, s.password).Wait(); err != nil {
-		return mailReplyHeaders{}, fmt.Errorf("logging in: %w", err)
-	}
+	defer done()
 	if _, err := client.Select(id[:sep], &imap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
 		return mailReplyHeaders{}, fmt.Errorf("opening %s: %w", id[:sep], err)
 	}

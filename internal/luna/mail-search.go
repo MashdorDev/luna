@@ -324,10 +324,21 @@ type imapMailSearcher struct {
 	addr, user, password string
 	// nil in production; tests trust their own certificate
 	tlsConfig *tls.Config
-	mu        sync.Mutex
 }
 
-// Logs in for one command; the caller holds s.mu and calls done when finished
+// Yahoo limits IMAP sessions per account, and search, read and send each build their
+// own searcher, so the lock is per account rather than per searcher
+var mailIMAPLocks sync.Map // lowercased user -> *sync.Mutex
+
+// Holds the account's one IMAP session until the returned func runs
+func (s *imapMailSearcher) lock() (unlock func()) {
+	held, _ := mailIMAPLocks.LoadOrStore(strings.ToLower(s.user), &sync.Mutex{})
+	mu := held.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
+// Logs in for one command; the caller holds s.lock and calls done when finished
 func (s *imapMailSearcher) login(ctx context.Context) (client *imapclient.Client, done func(), err error) {
 	dialer := &tls.Dialer{NetDialer: &net.Dialer{Timeout: 10 * time.Second}, Config: s.tlsConfig}
 	conn, err := dialer.DialContext(ctx, "tcp", s.addr)
@@ -354,8 +365,7 @@ func (s *imapMailSearcher) message(ctx context.Context, id string) (mailMessage,
 	if !ok {
 		return mailMessage{}, errMailNotFound
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.lock()()
 	client, done, err := s.login(ctx)
 	if err != nil {
 		return mailMessage{}, err
@@ -386,8 +396,7 @@ func (s *imapMailSearcher) message(ctx context.Context, id string) (mailMessage,
 func (s *imapMailSearcher) search(ctx context.Context, query mailQuery) ([]mailMessage, error) {
 	limit := query.limit
 	// One session at a time, so a retrying caller cannot pile up logins on the app password
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.lock()()
 	client, done, err := s.login(ctx)
 	if err != nil {
 		return nil, err

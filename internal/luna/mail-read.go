@@ -125,8 +125,12 @@ func (s *gmailSearcher) markRead(ctx context.Context, ids []string, read bool) [
 	var failure *gmailError
 	switch {
 	case err == nil:
-		// Search and message take unread from the thread cache; drop it so they see the change
+		// Search and message take unread from the thread cache; drop it so they see the change.
+		// A cached message is the fallback when the thread re-read fails, so it changes too.
 		mailGmailThreads.dropAccount(s.account)
+		for _, id := range ids {
+			mailGmailMessages.update(s.account, id, func(m *mailMessage) { m.Unread = !read })
+		}
 	case errors.As(err, &failure) && failure.status == http.StatusForbidden &&
 		(failure.reason == "insufficientPermissions" || failure.reason == "ACCESS_TOKEN_SCOPE_INSUFFICIENT"):
 		err = errMailReconnect

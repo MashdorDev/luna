@@ -10,11 +10,14 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
+
+	"github.com/emersion/go-imap/v2"
 )
 
 // Marks messages read or unread when Sol asks, by the ids search gave them. Gmail
-// changes the UNREAD label in one call.
+// changes the UNREAD label in one call; Yahoo sets or clears \Seen over IMAP.
 
 const mailReadMaxIDs = 100
 
@@ -162,4 +165,89 @@ func gmailBatchModify(ctx context.Context, token string, ids []string, read bool
 		return gmailErrorFrom(response, body)
 	}
 	return nil
+}
+
+// Sets or clears \Seen with UID STORE, one folder at a time
+func (s *imapMailSearcher) markRead(ctx context.Context, ids []string, read bool) []mailReadResult {
+	results := make([]mailReadResult, len(ids))
+	var folders []string
+	byFolder := map[string][]int{}
+	uids := map[string][]imap.UID{}
+	for i, id := range ids {
+		results[i].ID = id
+		folder, uid, ok := parseIMAPMailID(id)
+		if !ok {
+			results[i].Error = errMailNotFound.Error()
+			continue
+		}
+		if _, seen := byFolder[folder]; !seen {
+			folders = append(folders, folder)
+		}
+		byFolder[folder] = append(byFolder[folder], i)
+		uids[folder] = append(uids[folder], imap.UID(uid))
+	}
+	if len(folders) == 0 {
+		return results
+	}
+	fail := func(indexes []int, reason string) {
+		for _, i := range indexes {
+			results[i].Error = reason
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	client, done, err := s.login(ctx)
+	if err != nil {
+		slog.Error("Mail mark failed", "account", s.user, "error", err)
+		for _, folder := range folders {
+			fail(byFolder[folder], "mail login failed")
+		}
+		return results
+	}
+	defer done()
+	defer func() { client.Logout().Wait() }()
+
+	op := imap.StoreFlagsAdd
+	if !read {
+		op = imap.StoreFlagsDel
+	}
+	for _, folder := range folders {
+		indexes := byFolder[folder]
+		if _, err := client.Select(folder, nil).Wait(); err != nil {
+			slog.Error("Mail mark failed", "account", s.user, "folder", folder, "error", err)
+			fail(indexes, "folder could not be opened")
+			continue
+		}
+		// UID STORE passes over a uid the folder no longer has, so find which still exist
+		set := imap.UIDSetNum(uids[folder]...)
+		found, err := client.UIDSearch(&imap.SearchCriteria{UID: []imap.UIDSet{set}}, nil).Wait()
+		if err == nil {
+			store := &imap.StoreFlags{Op: op, Silent: true, Flags: []imap.Flag{imap.FlagSeen}}
+			err = client.Store(set, store, nil).Close()
+		}
+		if err != nil {
+			slog.Error("Mail mark failed", "account", s.user, "folder", folder, "error", err)
+			fail(indexes, "mark read failed")
+			continue
+		}
+		exists := found.AllUIDs()
+		for _, i := range indexes {
+			if _, uid, _ := parseIMAPMailID(ids[i]); slices.Contains(exists, imap.UID(uid)) {
+				results[i].OK = true
+			} else {
+				results[i].Error = errMailNotFound.Error()
+			}
+		}
+	}
+	return results
+}
+
+// Splits a folder:uid id; a folder name may hold a colon, so the uid follows the last one
+func parseIMAPMailID(id string) (folder string, uid uint32, ok bool) {
+	at := strings.LastIndex(id, ":")
+	n, err := strconv.ParseUint(id[at+1:], 10, 32)
+	if at < 1 || err != nil || n == 0 {
+		return "", 0, false
+	}
+	return id[:at], uint32(n), true
 }

@@ -29,9 +29,9 @@ import (
 	"golang.org/x/net/html"
 )
 
-// Read-only search over one IMAP mailbox (Dor's Yahoo address) for the assistant.
-// Folders are opened with EXAMINE and bodies fetched with BODY.PEEK, so nothing is
-// marked read and nothing is ever written back.
+// Read-only search for the assistant over every connected Google account with mail
+// access (Gmail API) and Dor's Yahoo address (IMAP). IMAP folders are opened with
+// EXAMINE and bodies fetched with BODY.PEEK, so nothing is marked read anywhere.
 
 const (
 	mailDefaultIMAPAddr = "imap.mail.yahoo.com:993"
@@ -40,35 +40,82 @@ const (
 	mailFetchCap        = 256 << 10
 	mailSearchWindow    = 2 * 365 * 24 * time.Hour
 	mailSearchTimeout   = 30 * time.Second
+	mailAccountTimeout  = 20 * time.Second
 )
 
 type mailMessage struct {
+	Account  string    `json:"account"`
 	ID       string    `json:"id"`
+	ThreadID string    `json:"thread_id"`
 	Date     time.Time `json:"date"`
 	From     string    `json:"from"`
+	To       string    `json:"to"`
 	Subject  string    `json:"subject"`
+	Unread   bool      `json:"unread"`
 	Snippet  string    `json:"snippet"`
 	BodyText string    `json:"body_text"`
+	// Gmail only: the newest message in the thread was sent from this account
+	DorRepliedLast *bool `json:"dor_replied_last,omitempty"`
+}
+
+// A search as Sol sends it: the Gmail query, plus what IMAP can use of it
+type mailQuery struct {
+	raw   string
+	words []string
+	// The query had OR, so IMAP matches any of the words rather than all of them
+	anyWord bool
+	unread  bool
+	since   time.Time
+	limit   int
 }
 
 type mailSearcher interface {
-	search(ctx context.Context, words []string, since time.Time, limit int) ([]mailMessage, error)
+	search(ctx context.Context, query mailQuery) ([]mailMessage, error)
 }
 
-// Returns nil, and the route stays unmounted, unless the mailbox and the API token are all set
-func newMailSearchHandlerFromEnv() http.Handler {
+type mailSource struct {
+	account  string
+	searcher mailSearcher
+}
+
+// Lists the mailboxes to search, and the connected accounts that have no mail access
+type mailSourceList func() (sources []mailSource, skipped []string, err error)
+
+type mailAccountError struct {
+	Account string `json:"account"`
+	Error   string `json:"error"`
+}
+
+type mailSearchResponse struct {
+	Results []mailMessage      `json:"results"`
+	Errors  []mailAccountError `json:"errors"`
+	Skipped []string           `json:"skipped"`
+}
+
+// Returns nil, and the route stays unmounted, without the API token or any mailbox
+func newMailSearchHandlerFromEnv(connect *calendarConnect) http.Handler {
+	token := os.Getenv("LUNA_MAIL_API_TOKEN")
 	user := os.Getenv("LUNA_YMAIL_USER")
 	password := os.Getenv("LUNA_YMAIL_APP_PASSWORD")
-	token := os.Getenv("LUNA_MAIL_API_TOKEN")
-	if user == "" || password == "" || token == "" {
+	var static []mailSource
+	if user != "" && password != "" {
+		addr := cmp.Or(os.Getenv("LUNA_YMAIL_IMAP_ADDR"), mailDefaultIMAPAddr)
+		static = append(static, mailSource{account: user, searcher: &imapMailSearcher{addr: addr, user: user, password: password}})
+	}
+	if token == "" || (static == nil && connect == nil) {
 		return nil
 	}
-	addr := cmp.Or(os.Getenv("LUNA_YMAIL_IMAP_ADDR"), mailDefaultIMAPAddr)
-	slog.Info("Mail search enabled", "imap", addr)
-	return newMailSearchHandler(&imapMailSearcher{addr: addr, user: user, password: password}, token)
+	slog.Info("Mail search enabled", "imap", user != "" && password != "", "google", connect != nil)
+	return newMailSearchHandler(token, func() ([]mailSource, []string, error) {
+		if connect == nil {
+			return static, nil, nil
+		}
+		google, skipped, err := connect.mailSources()
+		return append(slices.Clone(static), google...), skipped, err
+	})
 }
 
-func newMailSearchHandler(searcher mailSearcher, token string) http.Handler {
+func newMailSearchHandler(token string, list mailSourceList) http.Handler {
 	want := sha256.Sum256([]byte("Bearer " + token))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got := sha256.Sum256([]byte(r.Header.Get("Authorization")))
@@ -76,28 +123,145 @@ func newMailSearchHandler(searcher mailSearcher, token string) http.Handler {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		words := strings.Fields(r.URL.Query().Get("q"))
-		if len(words) == 0 || len(words) > 10 {
-			http.Error(w, "q needs 1 to 10 words", http.StatusBadRequest)
+		query, ok := parseMailQuery(r.URL.Query().Get("q"), time.Now())
+		if !ok {
+			http.Error(w, "q needs 1 to 20 terms", http.StatusBadRequest)
 			return
 		}
 		limit, err := strconv.Atoi(r.URL.Query().Get("limit"))
 		if err != nil || limit < 1 {
 			limit = 10
 		}
+		query.limit = min(limit, 50)
+
+		response := mailSearchResponse{Results: []mailMessage{}, Errors: []mailAccountError{}, Skipped: []string{}}
+		sources, skipped, err := list()
+		if err != nil {
+			slog.Error("Connected mail accounts could not be read", "error", err)
+			response.Errors = append(response.Errors, mailAccountError{Account: "google", Error: "connected accounts unreadable"})
+		}
+		if account := r.URL.Query().Get("account"); account != "" {
+			sources = slices.DeleteFunc(sources, func(s mailSource) bool { return !strings.EqualFold(s.account, account) })
+			skipped = slices.DeleteFunc(skipped, func(s string) bool { return !strings.EqualFold(s, account) })
+			if len(sources) == 0 && len(skipped) == 0 && err == nil {
+				http.Error(w, "no such mailbox", http.StatusNotFound)
+				return
+			}
+		}
+		response.Skipped = append(response.Skipped, skipped...)
 
 		ctx, cancel := context.WithTimeout(r.Context(), mailSearchTimeout)
 		defer cancel()
-		messages, err := searcher.search(ctx, words, time.Now().Add(-mailSearchWindow), min(limit, 50))
-		if err != nil {
-			slog.Error("Mail search failed", "error", err)
+		found := make([][]mailMessage, len(sources))
+		failed := make([]error, len(sources))
+		var wg sync.WaitGroup
+		for i, source := range sources {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				ctx, cancel := context.WithTimeout(ctx, mailAccountTimeout)
+				defer cancel()
+				found[i], failed[i] = source.searcher.search(ctx, query)
+				if failed[i] != nil && ctx.Err() != nil {
+					failed[i] = fmt.Errorf("%w: %w", ctx.Err(), failed[i])
+				}
+			}()
+		}
+		wg.Wait()
+
+		failures := 0
+		for i, source := range sources {
+			if err := failed[i]; err != nil {
+				// One bad account never fails the search; the detail stays in the log
+				slog.Error("Mail search failed", "account", source.account, "error", err)
+				reason := "search failed"
+				if errors.Is(err, context.DeadlineExceeded) {
+					reason = "timed out"
+				}
+				response.Errors = append(response.Errors, mailAccountError{Account: source.account, Error: reason})
+				failures++
+				continue
+			}
+			for _, message := range found[i] {
+				message.Account = source.account
+				response.Results = append(response.Results, message)
+			}
+		}
+		if len(sources) > 0 && failures == len(sources) {
 			http.Error(w, "mail search failed", http.StatusBadGateway)
 			return
 		}
+		slices.SortStableFunc(response.Results, func(a, b mailMessage) int { return b.Date.Compare(a.Date) })
+		response.Results = response.Results[:min(len(response.Results), query.limit)]
+
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		json.NewEncoder(w).Encode(append([]mailMessage{}, messages...))
+		json.NewEncoder(w).Encode(response)
 	})
+}
+
+// Splits a Gmail query into what IMAP can use: the plain words, from:, to: and
+// subject: values as words, and newer_than: or after: as the SINCE date. Other
+// operators only reach Gmail, apart from is:unread. With OR anywhere, IMAP matches any word.
+func parseMailQuery(raw string, now time.Time) (mailQuery, bool) {
+	fields := strings.Fields(raw)
+	if len(fields) == 0 || len(fields) > 20 {
+		return mailQuery{}, false
+	}
+	query := mailQuery{raw: raw}
+	addWords := func(s string) {
+		for word := range strings.FieldsFuncSeq(s, func(r rune) bool { return strings.ContainsRune(`"(){}`, r) }) {
+			query.words = append(query.words, word)
+		}
+	}
+	setSince := func(t time.Time) {
+		if t.After(query.since) {
+			query.since = t
+		}
+	}
+	for _, field := range fields {
+		if field == "OR" {
+			query.anyWord = true
+		}
+		if strings.HasPrefix(field, "-") || field == "OR" || field == "AND" {
+			continue
+		}
+		key, value, isOperator := strings.Cut(strings.TrimLeft(field, "("), ":")
+		key = strings.ToLower(key)
+		if !isOperator || strings.Trim(key, "abcdefghijklmnopqrstuvwxyz_") != "" {
+			addWords(field)
+			continue
+		}
+		switch key {
+		case "from", "to", "cc", "subject":
+			addWords(value)
+		case "is":
+			query.unread = query.unread || strings.EqualFold(value, "unread")
+		case "newer_than":
+			value = strings.Trim(value, `"()`)
+			n, err := strconv.Atoi(value[:max(0, len(value)-1)])
+			if err != nil || n < 0 {
+				continue
+			}
+			switch value[len(value)-1] {
+			case 'd':
+				setSince(now.AddDate(0, 0, -n))
+			case 'm':
+				setSince(now.AddDate(0, -n, 0))
+			case 'y':
+				setSince(now.AddDate(-n, 0, 0))
+			}
+		case "after":
+			value = strings.ReplaceAll(strings.Trim(value, `"()`), "-", "/")
+			if t, err := time.ParseInLocation("2006/1/2", value, now.Location()); err == nil {
+				setSince(t)
+			}
+		}
+	}
+	if query.since.IsZero() {
+		query.since = now.Add(-mailSearchWindow)
+	}
+	return query, true
 }
 
 type imapMailSearcher struct {
@@ -107,7 +271,8 @@ type imapMailSearcher struct {
 	mu        sync.Mutex
 }
 
-func (s *imapMailSearcher) search(ctx context.Context, words []string, since time.Time, limit int) ([]mailMessage, error) {
+func (s *imapMailSearcher) search(ctx context.Context, query mailQuery) ([]mailMessage, error) {
+	limit := query.limit
 	// One session at a time, so a retrying caller cannot pile up logins on the app password
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -139,7 +304,18 @@ func (s *imapMailSearcher) search(ctx context.Context, words []string, since tim
 		}
 	}
 
-	criteria := &imap.SearchCriteria{Since: since, Text: words}
+	criteria := &imap.SearchCriteria{Since: query.since, Text: query.words}
+	if query.anyWord && len(query.words) > 1 {
+		criteria.Text = nil
+		anyOf := imap.SearchCriteria{Text: query.words[:1]}
+		for _, word := range query.words[1:] {
+			anyOf = imap.SearchCriteria{Or: [][2]imap.SearchCriteria{{anyOf, {Text: []string{word}}}}}
+		}
+		criteria.And(&anyOf)
+	}
+	if query.unread {
+		criteria.NotFlag = []imap.Flag{imap.FlagSeen}
+	}
 	section := &imap.FetchItemBodySection{Peek: true, Partial: &imap.SectionPartial{Size: mailFetchCap}}
 	var messages []mailMessage
 	var failed []error
@@ -189,7 +365,7 @@ func searchMailFolder(client *imapclient.Client, folder string, criteria *imap.S
 	uids = uids[max(0, len(uids)-limit):]
 
 	fetched, err := client.Fetch(imap.UIDSetNum(uids...), &imap.FetchOptions{
-		UID: true, Envelope: true, InternalDate: true, BodySection: []*imap.FetchItemBodySection{section},
+		UID: true, Envelope: true, Flags: true, InternalDate: true, BodySection: []*imap.FetchItemBodySection{section},
 	}).Collect()
 	if err != nil {
 		return nil, fmt.Errorf("fetching from %s: %w", folder, err)
@@ -202,7 +378,8 @@ func searchMailFolder(client *imapclient.Client, folder string, criteria *imap.S
 }
 
 func mailMessageFrom(folder string, msg *imapclient.FetchMessageBuffer, raw []byte) mailMessage {
-	out := mailMessage{ID: folder + ":" + strconv.FormatUint(uint64(msg.UID), 10), Date: msg.InternalDate}
+	out := mailMessage{ID: folder + ":" + strconv.FormatUint(uint64(msg.UID), 10), Date: msg.InternalDate,
+		Unread: !slices.Contains(msg.Flags, imap.FlagSeen)}
 	if env := msg.Envelope; env != nil {
 		out.Subject = env.Subject
 		if !env.Date.IsZero() {
@@ -211,6 +388,11 @@ func mailMessageFrom(folder string, msg *imapclient.FetchMessageBuffer, raw []by
 		if len(env.From) > 0 {
 			out.From = (&mail.Address{Name: env.From[0].Name, Address: env.From[0].Addr()}).String()
 		}
+		to := make([]string, 0, len(env.To))
+		for _, address := range env.To {
+			to = append(to, (&mail.Address{Name: address.Name, Address: address.Addr()}).String())
+		}
+		out.To = strings.Join(to, ", ")
 	}
 	out.BodyText = truncateRunes(mailBodyText(raw), mailBodyCap)
 	out.Snippet = truncateRunes(out.BodyText, mailSnippetCap)

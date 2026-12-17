@@ -22,51 +22,133 @@ import (
 type fakeMailSearcher struct {
 	messages []mailMessage
 	err      error
-	words    []string
-	limit    int
+	query    *mailQuery
+	block    bool
 }
 
-func (f *fakeMailSearcher) search(_ context.Context, words []string, _ time.Time, limit int) ([]mailMessage, error) {
-	f.words, f.limit = words, limit
+func (f *fakeMailSearcher) search(ctx context.Context, query mailQuery) ([]mailMessage, error) {
+	f.query = &query
+	if f.block {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	return f.messages, f.err
 }
 
 func TestMailSearchHandler(t *testing.T) {
-	fake := &fakeMailSearcher{messages: []mailMessage{{ID: "INBOX:7", BodyText: "Confirmation 12345"}}}
-	handler := newMailSearchHandler(fake, "s3cret")
-	get := func(url, auth string) *httptest.ResponseRecorder {
+	day := func(d int) time.Time { return time.Date(2026, 12, d, 9, 0, 0, 0, time.UTC) }
+	yahoo := &fakeMailSearcher{messages: []mailMessage{{ID: "INBOX:7", Date: day(10), BodyText: "Confirmation 12345"}}}
+	gmail := &fakeMailSearcher{messages: []mailMessage{{ID: "g2", Date: day(12)}, {ID: "g1", Date: day(5)}}}
+	broken := &fakeMailSearcher{err: errors.New("token refused for secret-ish detail")}
+	sources := []mailSource{{"dor@ymail.com", yahoo}, {"dor@gmail.com", gmail}, {"work@x.org", broken}}
+	handler := newMailSearchHandler("s3cret", func() ([]mailSource, []string, error) {
+		return slices.Clone(sources), []string{"old@x.org"}, nil
+	})
+	get := func(url, auth string) (*httptest.ResponseRecorder, mailSearchResponse) {
 		r := httptest.NewRequest("GET", url, nil)
 		r.Header.Set("Authorization", auth)
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, r)
-		return w
+		var body mailSearchResponse
+		json.Unmarshal(w.Body.Bytes(), &body)
+		return w, body
 	}
 
 	for _, auth := range []string{"", "Bearer wrong", "s3cret", "Bearer s3cret2"} {
-		if w := get("/api/mail/search?q=hotel", auth); w.Code != http.StatusUnauthorized || fake.words != nil {
-			t.Errorf("auth %q: got %d, searched %v", auth, w.Code, fake.words)
+		if w, _ := get("/api/mail/search?q=hotel", auth); w.Code != http.StatusUnauthorized || yahoo.query != nil {
+			t.Errorf("auth %q: got %d", auth, w.Code)
 		}
 	}
 
-	w := get("/api/mail/search?q=Monterrey+hotel&limit=300", "Bearer s3cret")
-	var got []mailMessage
-	if err := json.Unmarshal(w.Body.Bytes(), &got); w.Code != http.StatusOK || err != nil || len(got) != 1 || got[0].BodyText != "Confirmation 12345" {
-		t.Fatalf("got %d %q", w.Code, w.Body)
+	w, got := get("/api/mail/search?q=Monterrey+hotel&limit=300", "Bearer s3cret")
+	ids := []string{}
+	for _, m := range got.Results {
+		ids = append(ids, m.Account+"/"+m.ID)
 	}
-	if strings.Join(fake.words, ",") != "Monterrey,hotel" || fake.limit != 50 {
-		t.Errorf("searcher got %v, limit %d", fake.words, fake.limit)
+	if w.Code != http.StatusOK || strings.Join(ids, ",") != "dor@gmail.com/g2,dor@ymail.com/INBOX:7,dor@gmail.com/g1" {
+		t.Fatalf("got %d %v", w.Code, ids)
+	}
+	if len(got.Errors) != 1 || got.Errors[0] != (mailAccountError{"work@x.org", "search failed"}) || strings.Contains(w.Body.String(), "secret-ish") {
+		t.Errorf("errors %+v", got.Errors)
+	}
+	if strings.Join(got.Skipped, ",") != "old@x.org" {
+		t.Errorf("skipped %v", got.Skipped)
+	}
+	if q := gmail.query; q.raw != "Monterrey hotel" || q.limit != 50 || strings.Join(q.words, ",") != "Monterrey,hotel" {
+		t.Errorf("searcher got %+v", q)
 	}
 
-	fake.messages = nil
-	if w := get("/api/mail/search?q=nothing", "Bearer s3cret"); w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != "[]" || fake.limit != 10 {
-		t.Errorf("empty result: got %d %q", w.Code, w.Body)
+	if _, got := get("/api/mail/search?q=x&limit=2", "Bearer s3cret"); len(got.Results) != 2 || got.Results[1].ID != "INBOX:7" {
+		t.Errorf("limit 2: %+v", got.Results)
 	}
-	if w := get("/api/mail/search", "Bearer s3cret"); w.Code != http.StatusBadRequest {
+	gmail.query = nil
+	if w, got := get("/api/mail/search?q=x&account=DOR@ymail.com", "Bearer s3cret"); w.Code != http.StatusOK || len(got.Results) != 1 || gmail.query != nil || len(got.Errors) != 0 || len(got.Skipped) != 0 {
+		t.Errorf("one account: %d %+v", w.Code, got)
+	}
+	if w, _ := get("/api/mail/search?q=x&account=nobody@x.org", "Bearer s3cret"); w.Code != http.StatusNotFound {
+		t.Errorf("unknown account: %d", w.Code)
+	}
+	if w, _ := get("/api/mail/search", "Bearer s3cret"); w.Code != http.StatusBadRequest {
 		t.Errorf("no query: got %d", w.Code)
 	}
-	fake.err = errors.New("imap down")
-	if w := get("/api/mail/search?q=a", "Bearer s3cret"); w.Code != http.StatusBadGateway || strings.Contains(w.Body.String(), "imap down") {
+
+	// An unreadable account store is listed, and the mailboxes that answer still count
+	unreadable := newMailSearchHandler("s3cret", func() ([]mailSource, []string, error) {
+		return []mailSource{{"dor@ymail.com", yahoo}}, nil, errors.New("store")
+	})
+	r := httptest.NewRequest("GET", "/api/mail/search?q=a", nil)
+	r.Header.Set("Authorization", "Bearer s3cret")
+	rec := httptest.NewRecorder()
+	unreadable.ServeHTTP(rec, r)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"account":"google"`) || !strings.Contains(rec.Body.String(), "INBOX:7") {
+		t.Errorf("unreadable store: %d %s", rec.Code, rec.Body)
+	}
+
+	// Every mailbox failing is a failed search
+	yahoo.err, gmail.err = errors.New("imap down"), errors.New("gmail down")
+	if w, _ := get("/api/mail/search?q=a", "Bearer s3cret"); w.Code != http.StatusBadGateway || strings.Contains(w.Body.String(), "imap down") {
 		t.Errorf("failure: got %d %q", w.Code, w.Body)
+	}
+}
+
+func TestMailSearchSlowAccountTimesOut(t *testing.T) {
+	sources := []mailSource{{"slow@x.org", &fakeMailSearcher{block: true}}, {"fast@x.org", &fakeMailSearcher{messages: []mailMessage{{ID: "1"}}}}}
+	handler := newMailSearchHandler("t", func() ([]mailSource, []string, error) { return sources, nil, nil })
+	r := httptest.NewRequest("GET", "/api/mail/search?q=a", nil)
+	r.Header.Set("Authorization", "Bearer t")
+	ctx, cancel := context.WithTimeout(r.Context(), 50*time.Millisecond)
+	defer cancel()
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, r.WithContext(ctx))
+	var got mailSearchResponse
+	json.Unmarshal(w.Body.Bytes(), &got)
+	if w.Code != http.StatusOK || len(got.Results) != 1 || len(got.Errors) != 1 || got.Errors[0] != (mailAccountError{"slow@x.org", "timed out"}) {
+		t.Fatalf("got %d %s", w.Code, w.Body)
+	}
+}
+
+func TestParseMailQuery(t *testing.T) {
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		q, words string
+		since    time.Time
+	}{
+		{"Monterrey hotel", "Monterrey,hotel", now.Add(-mailSearchWindow)},
+		{"from:sam@x.org newer_than:7d is:unread", "sam@x.org", now.AddDate(0, 0, -7)},
+		{`subject:"flight change" -label:spam OR has:attachment after:2026/12/01`, "flight,change", time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)},
+		{"newer_than:2m after:2026-12-10 10:30", "10:30", time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)},
+		{"to:(ana) newer_than:1y newer_than:bad", "ana", now.AddDate(-1, 0, 0)},
+	} {
+		got, ok := parseMailQuery(tc.q, now)
+		if wantAny := strings.Contains(tc.q, " OR "); got.anyWord != wantAny || got.unread != strings.Contains(tc.q, "is:unread") {
+			t.Errorf("%q: anyWord %v unread %v", tc.q, got.anyWord, got.unread)
+		}
+		if !ok || got.raw != tc.q || strings.Join(got.words, ",") != tc.words || !got.since.Equal(tc.since) {
+			t.Errorf("%q: got %v %+v", tc.q, ok, got)
+		}
+	}
+	if _, ok := parseMailQuery("  ", now); ok {
+		t.Error("blank query accepted")
 	}
 }
 
@@ -74,12 +156,19 @@ func TestMailSearchDisabledWithoutEnv(t *testing.T) {
 	t.Setenv("LUNA_YMAIL_USER", "dor@example.com")
 	t.Setenv("LUNA_YMAIL_APP_PASSWORD", "app-password")
 	t.Setenv("LUNA_MAIL_API_TOKEN", "")
-	if newMailSearchHandlerFromEnv() != nil {
+	if newMailSearchHandlerFromEnv(nil) != nil {
 		t.Error("enabled without a token")
 	}
 	t.Setenv("LUNA_MAIL_API_TOKEN", "token")
-	if newMailSearchHandlerFromEnv() == nil {
+	if newMailSearchHandlerFromEnv(nil) == nil {
 		t.Error("disabled with everything set")
+	}
+	t.Setenv("LUNA_YMAIL_USER", "")
+	if newMailSearchHandlerFromEnv(nil) != nil {
+		t.Error("enabled with no mailbox")
+	}
+	if newMailSearchHandlerFromEnv(&calendarConnect{}) == nil {
+		t.Error("disabled with Google accounts connected")
 	}
 }
 
@@ -134,23 +223,26 @@ func TestIMAPMailSearcher(t *testing.T) {
 		tlsConfig: tlsServer.Client().Transport.(*http.Transport).TLSClientConfig,
 	}
 	since := time.Now().Add(-mailSearchWindow)
-	got, err := searcher.search(context.Background(), []string{"monterrey"}, time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), 10)
+	got, err := searcher.search(context.Background(), mailQuery{words: []string{"monterrey"}, since: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), limit: 10})
 	if err != nil || len(got) != 1 || got[0].ID != "Archive:1" || got[0].Subject != "Booking confirmed" ||
-		got[0].From != `"Hotel Monterrey" <stay@hotel.example>` || got[0].BodyText != "Monterrey hotel Confirmation MTY-778" {
+		got[0].From != `"Hotel Monterrey" <stay@hotel.example>` || got[0].BodyText != "Monterrey hotel Confirmation MTY-778" || !got[0].Unread {
 		t.Fatalf("got %+v", got)
 	}
 
-	if got, err := searcher.search(context.Background(), []string{"cruise"}, since, 10); err != nil || len(got) != 0 {
+	if got, err := searcher.search(context.Background(), mailQuery{words: []string{"cruise"}, since: since, limit: 10}); err != nil || len(got) != 0 {
 		t.Fatalf("no hits: got %+v, %v", got, err)
+	}
+	if got, err := searcher.search(context.Background(), mailQuery{words: []string{"cruise", "monterrey", "deals"}, anyWord: true, unread: true, since: since, limit: 10}); err != nil || len(got) != 2 {
+		t.Fatalf("any word: got %+v, %v", got, err)
 	}
 
 	// A folder that cannot be opened is skipped, the others still answer
 	brokenFolders.Store(&[]string{"INBOX"})
-	if got, err := searcher.search(context.Background(), []string{"monterrey"}, since, 10); err != nil || len(got) != 1 || got[0].ID != "Archive:1" {
+	if got, err := searcher.search(context.Background(), mailQuery{words: []string{"monterrey"}, since: since, limit: 10}); err != nil || len(got) != 1 || got[0].ID != "Archive:1" {
 		t.Fatalf("one folder broken: got %+v, %v", got, err)
 	}
 	brokenFolders.Store(&[]string{"INBOX", "Archive"})
-	if _, err := searcher.search(context.Background(), []string{"monterrey"}, since, 10); err == nil {
+	if _, err := searcher.search(context.Background(), mailQuery{words: []string{"monterrey"}, since: since, limit: 10}); err == nil {
 		t.Fatal("all folders broken: want an error")
 	}
 	brokenFolders.Store(nil)

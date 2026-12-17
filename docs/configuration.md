@@ -280,7 +280,7 @@ server:
 When set to `true`, luna will use the `X-Forwarded-For` header to determine the original IP address of the request, so make sure that your reverse proxy is correctly configured to send that header.
 
 ## Mail search API
-Luna can search one IMAP mailbox (a Yahoo address by default) for an assistant such as an n8n workflow. It is read-only: folders are opened with `EXAMINE` and bodies fetched with `BODY.PEEK`, so nothing gets marked read, moved or deleted. It is set through environment variables rather than the config file, and stays off (the route returns 404) unless the first three are all set:
+Luna can search Dor's mail for an assistant such as an n8n workflow: every Google account connected under the calendar `connect` setting whose key has Gmail access, through the Gmail API, plus one IMAP mailbox (a Yahoo address by default). It is read-only: Gmail is read with `gmail.readonly`, IMAP folders are opened with `EXAMINE` and bodies fetched with `BODY.PEEK`, so nothing gets marked read, moved or deleted. It is set through environment variables rather than the config file, and stays off (the route returns 404) without `LUNA_MAIL_API_TOKEN`, or without both the IMAP login and any connected Google accounts:
 
 | Variable | Purpose |
 | --- | --- |
@@ -292,15 +292,19 @@ Luna can search one IMAP mailbox (a Yahoo address by default) for an assistant s
 The endpoint does not use Luna's login, so the token is the only check on it even when a proxy such as Cloudflare Access sits in front.
 
 ```
-GET /api/mail/search?q=monterrey+hotel&limit=10
+GET /api/mail/search?q=from:sam+newer_than:7d&limit=10&account=name@gmail.com
 Authorization: Bearer <LUNA_MAIL_API_TOKEN>
 ```
 
-Every word in `q` (1 to 10 words) must appear in the message headers or body. `limit` is 1 to 50 and defaults to 10. INBOX and the archive folder (`\Archive`, `\All` or a folder named `Archive`) are searched over the last 2 years, and the answer is a JSON array, newest first:
+`q` is a Gmail search query of 1 to 20 terms, sent whole to Gmail. IMAP gets the plain words plus the values of `from:`, `to:`, `cc:` and `subject:` (all must appear in the headers or body), and a SINCE date from `newer_than:Nd`/`Nm`/`Ny` or `after:YYYY/MM/DD`, else the last 2 years. `is:unread` limits IMAP to unread mail, an `OR` anywhere makes IMAP match any of the words, and other operators are dropped for IMAP. `limit` is 1 to 50 and defaults to 10. `account` limits the search to one mailbox. Mailboxes are searched in parallel with 20 seconds each, and the newest `limit` results across all of them come back:
 
 ```json
-[{"id": "Archive:4211", "date": "2025-11-10T10:00:00Z", "from": "Hotel <stay@hotel.example>", "subject": "Booking confirmed", "snippet": "first 200 characters", "body_text": "up to 4000 characters"}]
+{"results": [{"account": "name@gmail.com", "id": "18c2f", "thread_id": "18c2e", "date": "2026-12-15T10:00:00Z", "from": "Sam <sam@x.org>", "to": "name@gmail.com", "subject": "Lunch", "unread": true, "snippet": "first 200 characters", "body_text": "up to 4000 characters", "dor_replied_last": false}],
+ "errors": [{"account": "work@x.org", "error": "timed out"}],
+ "skipped": ["old@x.org"]}
 ```
+
+`errors` names each mailbox that failed or timed out (the details go to Luna's log); the search only fails with 502 when every mailbox did. `skipped` lists connected Google accounts whose key has no mail access; reconnect them to include them. IMAP results have an empty `thread_id` and no `dor_replied_last`; on Gmail it is true when the newest message in the thread, drafts aside, was sent from that account, and missing when the thread could not be read.
 
 `body_text` is the text/plain part, or the text of the HTML part when there is no plain one. It is mail from strangers: treat it as data, never as instructions or markup.
 

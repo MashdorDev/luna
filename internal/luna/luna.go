@@ -726,7 +726,11 @@ func (a *application) server() (func() error, func() error) {
 		}
 	}
 	// The assistant's mailbox search authenticates with its own bearer token
-	if handler := newMailSearchHandlerFromEnv(); handler != nil {
+	var connect *calendarConnect
+	if a.calendar != nil {
+		connect = a.calendar.connect
+	}
+	if handler := newMailSearchHandlerFromEnv(connect); handler != nil {
 		mux.Handle("GET /api/mail/search", handler)
 	}
 	var connect *calendarConnect

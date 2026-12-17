@@ -94,7 +94,9 @@ func gmailAccountSlots(account string) chan struct{} {
 // One Google account searched through the Gmail API with the full Gmail query
 type gmailSearcher struct {
 	account string
-	token   func(ctx context.Context) (string, error)
+	// The key may change labels, needed to mark mail read
+	modify bool
+	token  func(ctx context.Context) (string, error)
 }
 
 // A Gmail API error with Google's own reason and message from the response body
@@ -157,7 +159,7 @@ func (connect *calendarConnect) mailSources() (sources []mailSource, skipped []s
 		return nil, nil, err
 	}
 	var order []string
-	hasMail := map[string]bool{}
+	hasMail, modify := map[string]bool{}, map[string]bool{}
 	for _, account := range store.Accounts {
 		if _, ok := connect.app(account.ClientID); !ok {
 			continue
@@ -167,13 +169,14 @@ func (connect *calendarConnect) mailSources() (sources []mailSource, skipped []s
 			order = append(order, account.Email)
 		}
 		hasMail[key] = hasMail[key] || account.hasMail()
+		modify[key] = modify[key] || account.canModifyMail()
 	}
 	for _, email := range order {
 		if !hasMail[strings.ToLower(email)] {
 			skipped = append(skipped, email)
 			continue
 		}
-		sources = append(sources, mailSource{account: email, searcher: &gmailSearcher{account: email, token: func(ctx context.Context) (string, error) {
+		sources = append(sources, mailSource{account: email, searcher: &gmailSearcher{account: email, modify: modify[strings.ToLower(email)], token: func(ctx context.Context) (string, error) {
 			token, _, err := connect.accessToken(ctx, email)
 			return token, err
 		}}})

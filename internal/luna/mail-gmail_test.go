@@ -227,3 +227,22 @@ func TestGmailSearcherCachesReads(t *testing.T) {
 		t.Fatalf("other account made %d calls", calls.Load()-5)
 	}
 }
+
+func TestCalendarConnectMailSourcesModify(t *testing.T) {
+	config := &calendarConnectConfig{Redirect: "http://luna.test/cb", Key: "a long random test key", Store: filepath.Join(t.TempDir(), "accounts.enc"),
+		Apps: []calendarConnectApp{{ClientID: "web-id", ClientSecret: "s"}, {ClientID: "desktop-id", ClientSecret: "s"}}}
+	connect, err := newCalendarConnect(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = connect.save(calendarStore{Accounts: []calendarAccount{
+		{Email: "old@x.org", ClientID: "web-id", Scopes: []string{calendarGmailRead, calendarGmailSend}},
+		{Email: "new@x.org", ClientID: "web-id", Scopes: []string{calendarGmailFull}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	sources, _, err := connect.mailSources()
+	if err != nil || len(sources) != 2 || sources[0].searcher.(*gmailSearcher).modify || !sources[1].searcher.(*gmailSearcher).modify {
+		t.Fatalf("sources %+v %v", sources, err)
+	}
+}

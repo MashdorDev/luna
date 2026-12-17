@@ -729,6 +729,13 @@ func (a *application) server() (func() error, func() error) {
 	if handler := newMailSearchHandlerFromEnv(); handler != nil {
 		mux.Handle("GET /api/mail/search", handler)
 	}
+	var connect *calendarConnect
+	if a.calendar != nil {
+		connect = a.calendar.connect
+	}
+	if handler := newMailSendHandlerFromEnv(connect); handler != nil {
+		mux.Handle("POST /api/mail/send", handler)
+	}
 
 	mux.HandleFunc("GET /calendar-sw.js", func(w http.ResponseWriter, r *http.Request) {
 		script, err := fs.ReadFile(staticFS, "js/calendar-sw.js")

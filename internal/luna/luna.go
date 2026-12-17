@@ -740,6 +740,9 @@ func (a *application) server() (func() error, func() error) {
 	}
 	if handler := newGoogleAssistantHandlerFromEnv(connect); handler != nil {
 		mux.Handle("GET /api/contacts/search", handler)
+		mux.Handle("GET /api/tasks", handler)
+		mux.Handle("POST /api/tasks", handler)
+		mux.Handle("DELETE /api/tasks", handler)
 	}
 
 	mux.HandleFunc("GET /calendar-sw.js", func(w http.ResponseWriter, r *http.Request) {

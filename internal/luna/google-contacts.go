@@ -19,17 +19,19 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// Contacts lookup for Sol, behind the mail API's bearer token. Each
+// Contacts lookup and Google Tasks for Sol, behind the mail API's bearer token. Each
 // account's key must hold the scope; keys granted before 2026-12-17 do not.
 
 const (
 	googleContactsScope = "https://www.googleapis.com/auth/contacts"
 	googleOtherScope    = "https://www.googleapis.com/auth/contacts.other.readonly"
+	googleTasksScope    = "https://www.googleapis.com/auth/tasks"
 	googleContactsMask  = "names,emailAddresses,phoneNumbers"
 )
 
 var (
 	googlePeopleAPI = "https://people.googleapis.com/v1"
+	googleTasksAPI  = "https://tasks.googleapis.com/tasks/v1"
 	// Per account and endpoint: People API search answers from a cache that an empty query warms
 	googlePeopleWarm sync.Map
 )
@@ -70,6 +72,9 @@ func newGoogleAssistantHandlerFromEnv(connect *calendarConnect) http.Handler {
 func newGoogleAssistantHandler(token string, google googleTokens) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /api/contacts/search", mailAuth(token, googleContactsSearch(google)))
+	mux.Handle("GET /api/tasks", mailAuth(token, googleTasksList(google)))
+	mux.Handle("POST /api/tasks", mailAuth(token, googleTaskInsert(google)))
+	mux.Handle("DELETE /api/tasks", mailAuth(token, googleTaskDelete(google)))
 	return mux
 }
 

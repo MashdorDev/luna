@@ -148,6 +148,43 @@ func (account calendarAccount) mailRank() int {
 // accessToken trades a stored account's key for a fresh access token, for the mail
 // endpoints. With the same address under two apps, the one with the most mail access wins.
 func (connect *calendarConnect) accessToken(ctx context.Context, email string) (token string, hasMail bool, err error) {
+	return connect.tokenFor(ctx, email, calendarAccount.mailRank)
+}
+
+// scopedToken is accessToken for a key that holds scope, when the address has one
+func (connect *calendarConnect) scopedToken(ctx context.Context, email, scope string) (string, error) {
+	token, _, err := connect.tokenFor(ctx, email, func(account calendarAccount) int {
+		if slices.Contains(account.Scopes, scope) {
+			return 1
+		}
+		return 0
+	})
+	return token, err
+}
+
+// googleKeys lists each connected address once, with every scope its keys hold
+func (connect *calendarConnect) googleKeys() ([]googleKey, error) {
+	store, err := connect.load()
+	if err != nil {
+		return nil, err
+	}
+	var keys []googleKey
+	for _, account := range store.Accounts {
+		if _, ok := connect.app(account.ClientID); !ok {
+			continue
+		}
+		index := slices.IndexFunc(keys, func(key googleKey) bool { return strings.EqualFold(key.email, account.Email) })
+		if index < 0 {
+			keys = append(keys, googleKey{email: account.Email})
+			index = len(keys) - 1
+		}
+		keys[index].scopes = append(keys[index].scopes, account.Scopes...)
+	}
+	return keys, nil
+}
+
+// The key with the highest rank wins when an address is stored under two apps
+func (connect *calendarConnect) tokenFor(ctx context.Context, email string, rank func(calendarAccount) int) (token string, hasMail bool, err error) {
 	store, err := connect.load()
 	if err != nil {
 		return "", false, err
@@ -156,7 +193,7 @@ func (connect *calendarConnect) accessToken(ctx context.Context, email string) (
 	var app calendarConnectApp
 	for i, account := range store.Accounts {
 		known, ok := connect.app(account.ClientID)
-		if !ok || !strings.EqualFold(account.Email, email) || (found != nil && found.mailRank() >= account.mailRank()) {
+		if !ok || !strings.EqualFold(account.Email, email) || (found != nil && rank(*found) >= rank(account)) {
 			continue
 		}
 		found, app = &store.Accounts[i], known

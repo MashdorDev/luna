@@ -738,6 +738,9 @@ func (a *application) server() (func() error, func() error) {
 	if handler := newMailSendHandlerFromEnv(connect); handler != nil {
 		mux.Handle("POST /api/mail/send", handler)
 	}
+	if handler := newGoogleAssistantHandlerFromEnv(connect); handler != nil {
+		mux.Handle("GET /api/contacts/search", handler)
+	}
 
 	mux.HandleFunc("GET /calendar-sw.js", func(w http.ResponseWriter, r *http.Request) {
 		script, err := fs.ReadFile(staticFS, "js/calendar-sw.js")

@@ -22,10 +22,61 @@ import (
 
 var mailGmailAPI = "https://gmail.googleapis.com/gmail/v1/users/me"
 
-// Gmail calls in flight per account, shared by every search running on it. Gmail
-// allows 250 quota units a second per user; a message read costs 5 and a thread
-// read 10, so 8 parallel calls per search, and two searches at once, went over.
-const mailGmailParallel = 4
+// Gmail calls in flight per account, shared by every search running on it
+const mailGmailParallel = 8
+
+// Gmail counts quota units per user per minute: a list or message read costs 5 and a
+// thread read 10, so a 50-message search costs about 600 and the third one inside a
+// minute got "403 rateLimitExceeded". Reads are cached so repeat searches cost a list.
+// A message only changes by its labels (unread); a thread's newest sender changes on
+// a reply, so it is kept for less.
+const (
+	mailGmailMessageTTL = 10 * time.Minute
+	mailGmailThreadTTL  = 2 * time.Minute
+)
+
+var (
+	mailGmailMessages = newGmailCache[mailMessage]()
+	mailGmailThreads  = newGmailCache[*bool]()
+)
+
+// Values per account and Gmail id, each until its own expiry
+type gmailCache[T any] struct {
+	mu      sync.Mutex
+	entries map[string]gmailCached[T]
+}
+
+type gmailCached[T any] struct {
+	value T
+	until time.Time
+}
+
+func newGmailCache[T any]() *gmailCache[T] {
+	return &gmailCache[T]{entries: map[string]gmailCached[T]{}}
+}
+
+func (c *gmailCache[T]) get(account, id string) (T, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[strings.ToLower(account)+"/"+id]
+	if !ok || time.Now().After(entry.until) {
+		var zero T
+		return zero, false
+	}
+	return entry.value, true
+}
+
+func (c *gmailCache[T]) put(account, id string, value T, ttl time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := time.Now()
+	for key, entry := range c.entries {
+		if now.After(entry.until) {
+			delete(c.entries, key)
+		}
+	}
+	c.entries[strings.ToLower(account)+"/"+id] = gmailCached[T]{value: value, until: now.Add(ttl)}
+}
 
 // How long to wait before the one retry of a rate-limited call, unless Google says
 var mailGmailBackoff = time.Second
@@ -202,20 +253,31 @@ func (s *gmailSearcher) search(ctx context.Context, query mailQuery) ([]mailMess
 		}()
 	}
 	for i, item := range items {
+		id := item.Get("id").String()
+		if cached, ok := mailGmailMessages.get(s.account, id); ok {
+			messages[i] = cached
+			continue
+		}
 		run(func() {
-			data, err := get("/messages/"+url.PathEscape(item.Get("id").String()), url.Values{"format": {"full"}})
+			data, err := get("/messages/"+url.PathEscape(id), url.Values{"format": {"full"}})
 			if err != nil {
 				failed[i] = fmt.Errorf("reading message: %w", err)
 				return
 			}
 			messages[i] = gmailMessage(data)
+			mailGmailMessages.put(s.account, id, messages[i], mailGmailMessageTTL)
 		})
 	}
 	for i, thread := range threads {
+		if cached, ok := mailGmailThreads.get(s.account, thread); ok {
+			repliedLast[i] = cached
+			continue
+		}
 		run(func() {
 			// minimal carries each message's labels, oldest first, and no bodies
 			if data, err := get("/threads/"+url.PathEscape(thread), url.Values{"format": {"minimal"}}); err == nil {
 				repliedLast[i] = gmailSentLast(data)
+				mailGmailThreads.put(s.account, thread, repliedLast[i], mailGmailThreadTTL)
 			}
 		})
 	}

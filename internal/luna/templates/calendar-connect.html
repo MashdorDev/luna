@@ -73,6 +73,18 @@
     {{ $account := .Email }}
     <h2>{{ .Email }}</h2>
     <div class="cc-box">
+        {{ if not .Mail }}
+        <div class="cc-row">
+            <span><small>No mail access, reconnect to let Luna read and send mail. The calendars below stay.</small></span>
+            {{ if ge .App 0 }}
+            <form method="post" action="{{ $.ActionURL }}/start">
+                <input type="hidden" name="app" value="{{ .App }}">
+                <input type="hidden" name="back" value="{{ $.Back }}">
+                <button class="cc-btn small" type="submit">Reconnect</button>
+            </form>
+            {{ end }}
+        </div>
+        {{ end }}
         {{ range .Calendars }}
         <div class="cc-row">
             <span>{{ .Name }}{{ if not .Remind }} <small>no reminders</small>{{ end }}</span>

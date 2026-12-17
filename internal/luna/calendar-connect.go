@@ -2,6 +2,7 @@ package luna
 
 import (
 	"bytes"
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -43,7 +44,14 @@ var calendarConnectScopes = []string{
 	"https://www.googleapis.com/auth/contacts.readonly",
 	"https://www.googleapis.com/auth/contacts.other.readonly",
 	"https://www.googleapis.com/auth/tasks.readonly",
+	calendarGmailRead,
+	calendarGmailSend,
 }
+
+const (
+	calendarGmailRead = "https://www.googleapis.com/auth/gmail.readonly"
+	calendarGmailSend = "https://www.googleapis.com/auth/gmail.send"
+)
 
 var calendarGoogleAuthURL = "https://accounts.google.com/o/oauth2/v2/auth"
 
@@ -84,6 +92,7 @@ type calendarPending struct {
 	back      string
 	Email     string
 	refresh   string
+	scopes    []string
 	Calendars []calendarChoice
 }
 
@@ -103,6 +112,50 @@ type calendarAccount struct {
 	ClientID  string           `json:"clientId"`
 	Refresh   string           `json:"refresh"`
 	Calendars []calendarStored `json:"calendars"`
+	// What Google granted with the key. Accounts saved before mail was asked for have none.
+	Scopes []string `json:"scopes,omitempty"`
+}
+
+// hasMail is true when the key may both read and send the account's mail
+func (account calendarAccount) hasMail() bool {
+	return slices.Contains(account.Scopes, calendarGmailRead) && slices.Contains(account.Scopes, calendarGmailSend)
+}
+
+// accessToken trades a stored account's key for a fresh access token, for the mail
+// endpoints. With the same address under two apps, the one that may read mail wins.
+func (connect *calendarConnect) accessToken(ctx context.Context, email string) (token string, hasMail bool, err error) {
+	store, err := connect.load()
+	if err != nil {
+		return "", false, err
+	}
+	var found *calendarAccount
+	var app calendarConnectApp
+	for i, account := range store.Accounts {
+		known, ok := connect.app(account.ClientID)
+		if !ok || !strings.EqualFold(account.Email, email) || (found != nil && found.hasMail()) {
+			continue
+		}
+		found, app = &store.Accounts[i], known
+	}
+	if found == nil {
+		return "", false, fmt.Errorf("no connected account %s", email)
+	}
+	request, err := http.NewRequestWithContext(ctx, "POST", calendarGoogleTokenURL, strings.NewReader(url.Values{
+		"client_id": {app.ClientID}, "client_secret": {app.ClientSecret},
+		"refresh_token": {found.Refresh}, "grant_type": {"refresh_token"},
+	}.Encode()))
+	if err != nil {
+		return "", false, err
+	}
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	data, err := cockpitFetch(request)
+	if err != nil {
+		return "", false, fmt.Errorf("google sign-in for %s: %w", found.Email, err)
+	}
+	if token = data.Get("access_token").String(); token == "" {
+		return "", false, fmt.Errorf("google sign-in for %s returned no access token", found.Email)
+	}
+	return token, found.hasMail(), nil
 }
 
 type calendarStored struct {
@@ -286,10 +339,17 @@ type calendarConnectPage struct {
 	State     string
 	Back      string
 	Apps      []calendarConnectApp
-	Accounts  []calendarAccount
+	Accounts  []calendarConnectAccount
 	Config    []string
 	Error     string
 	ActionURL string
+}
+
+// An account as the page lists it, with the app to reconnect through (-1 when it is gone)
+type calendarConnectAccount struct {
+	calendarAccount
+	App  int
+	Mail bool
 }
 
 func (a *application) renderCalendarConnect(w http.ResponseWriter, r *http.Request, page calendarConnectPage) {
@@ -317,7 +377,12 @@ func (a *application) calendarConnectList(w http.ResponseWriter, r *http.Request
 			config = append(config, feed.Name)
 		}
 	}
-	a.renderCalendarConnect(w, r, calendarConnectPage{Back: back, Apps: hub.connect.config.Apps, Accounts: store.Accounts, Config: config, Error: problem})
+	var accounts []calendarConnectAccount
+	for _, account := range store.Accounts {
+		app := slices.IndexFunc(hub.connect.config.Apps, func(app calendarConnectApp) bool { return app.ClientID == account.ClientID })
+		accounts = append(accounts, calendarConnectAccount{calendarAccount: account, App: app, Mail: account.hasMail()})
+	}
+	a.renderCalendarConnect(w, r, calendarConnectPage{Back: back, Apps: hub.connect.config.Apps, Accounts: accounts, Config: config, Error: problem})
 }
 
 func (a *application) handleCalendarConnect(w http.ResponseWriter, r *http.Request) {
@@ -461,7 +526,7 @@ func (a *application) handleCalendarConnectCallback(w http.ResponseWriter, r *ht
 	})
 	choices = append(choices, calendarChoice{ID: calendarTasksID, Name: "Tasks", Added: added[calendarTasksID]})
 	connect.mu.Lock()
-	pending.Email, pending.refresh, pending.Calendars = email, refresh, choices
+	pending.Email, pending.refresh, pending.scopes, pending.Calendars = email, refresh, strings.Fields(token.Get("scope").String()), choices
 	connect.mu.Unlock()
 	a.renderCalendarConnect(w, r, calendarConnectPage{Picking: pending, State: state, Back: pending.back})
 }
@@ -530,7 +595,8 @@ func (a *application) handleCalendarConnectSave(w http.ResponseWriter, r *http.R
 		index = len(store.Accounts) - 1
 	}
 	account := &store.Accounts[index]
-	account.Refresh = pending.refresh
+	// A reconnect swaps the key and its grant and keeps the calendars already picked
+	account.Refresh, account.Scopes = pending.refresh, pending.scopes
 	account.Calendars = append(account.Calendars, picked...)
 	if err := connect.save(store); err != nil {
 		a.calendarConnectList(w, r, pending.back, "Could not save: "+err.Error())

@@ -22,10 +22,10 @@ func (f fakeGoogleTokens) scopedToken(context.Context, string, string) (string, 
 func fakeGoogleAPI(t *testing.T, handler http.HandlerFunc) {
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
-	people := googlePeopleAPI
-	googlePeopleAPI = server.URL
+	people, tasks := googlePeopleAPI, googleTasksAPI
+	googlePeopleAPI, googleTasksAPI = server.URL, server.URL
 	googlePeopleWarm = sync.Map{}
-	t.Cleanup(func() { googlePeopleAPI = people })
+	t.Cleanup(func() { googlePeopleAPI, googleTasksAPI = people, tasks })
 }
 
 func googleRequest(handler http.Handler, method, target, auth, body string) *httptest.ResponseRecorder {

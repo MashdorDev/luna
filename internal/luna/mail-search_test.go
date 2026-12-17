@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -342,4 +343,19 @@ func (s *flakySession) Select(name string, options *imap.SelectOptions) (*imap.S
 		return nil, &imap.Error{Type: imap.StatusResponseTypeNo, Code: imap.ResponseCodeUnavailable, Text: "folder unavailable"}
 	}
 	return s.Session.Select(name, options)
+}
+
+// Search, read and send each build a searcher; they must still share one session
+func TestIMAPLockPerAccount(t *testing.T) {
+	search := &imapMailSearcher{user: "Dor@ymail.com"}
+	send := &imapMailSearcher{user: "dor@ymail.com"}
+	other := &imapMailSearcher{user: "someone@ymail.com"}
+	unlock := search.lock()
+	held, _ := mailIMAPLocks.Load("dor@ymail.com")
+	if held.(*sync.Mutex).TryLock() {
+		t.Fatal("a second searcher on the same account could log in alongside the first")
+	}
+	other.lock()()
+	unlock()
+	send.lock()()
 }

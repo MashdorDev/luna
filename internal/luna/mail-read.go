@@ -198,8 +198,7 @@ func (s *imapMailSearcher) markRead(ctx context.Context, ids []string, read bool
 			results[i].Error = reason
 		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.lock()()
 	client, done, err := s.login(ctx)
 	if err != nil {
 		slog.Error("Mail mark failed", "account", s.user, "error", err)

@@ -95,6 +95,16 @@ func TestGmailMarkRead(t *testing.T) {
 		var body map[string]any
 		json.Unmarshal(raw, &body)
 		bodies = append(bodies, body)
+		if slices.Contains(body["ids"].([]any), any("scope")) {
+			w.WriteHeader(http.StatusForbidden)
+			w.Write([]byte(`{"error":{"code":403,"message":"Insufficient Permission","errors":[{"reason":"insufficientPermissions"}]}}`))
+			return
+		}
+		if slices.Contains(body["ids"].([]any), any("off")) {
+			w.WriteHeader(http.StatusForbidden)
+			w.Write([]byte(`{"error":{"code":403,"message":"Gmail API has not been used","errors":[{"reason":"accessNotConfigured"}]}}`))
+			return
+		}
 		if slices.Contains(body["ids"].([]any), any("bad")) {
 			w.WriteHeader(http.StatusBadRequest)
 			w.Write([]byte(`{"error":{"code":400,"message":"Invalid id value","errors":[{"reason":"invalidArgument"}]}}`))
@@ -122,6 +132,12 @@ func TestGmailMarkRead(t *testing.T) {
 	results = searcher.markRead(t.Context(), []string{"m1", "bad"}, true)
 	if results[0].OK || results[1].OK || !strings.Contains(results[1].Error, "Invalid id value") {
 		t.Fatalf("bad id %+v", results)
+	}
+	if results = searcher.markRead(t.Context(), []string{"scope"}, true); !strings.Contains(results[0].Error, "reconnect") {
+		t.Errorf("insufficient scope %+v", results)
+	}
+	if results = searcher.markRead(t.Context(), []string{"off"}, true); !strings.Contains(results[0].Error, "accessNotConfigured") {
+		t.Errorf("other 403 %+v", results)
 	}
 	want := []string{`{"ids":["m1","m2"],"removeLabelIds":["UNREAD"]}`, `{"addLabelIds":["UNREAD"],"ids":["m1"]}`}
 	for i, w := range want {

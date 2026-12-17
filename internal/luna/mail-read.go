@@ -124,7 +124,8 @@ func (s *gmailSearcher) markRead(ctx context.Context, ids []string, read bool) [
 	case err == nil:
 		// Search and message take unread from the thread cache; drop it so they see the change
 		mailGmailThreads.dropAccount(s.account)
-	case errors.As(err, &failure) && failure.status == http.StatusForbidden && !failure.rateLimited():
+	case errors.As(err, &failure) && failure.status == http.StatusForbidden &&
+		(failure.reason == "insufficientPermissions" || failure.reason == "ACCESS_TOKEN_SCOPE_INSUFFICIENT"):
 		err = errMailReconnect
 	case errors.As(err, &failure):
 		// Google's own reason, such as an id it never issued; no secret in it

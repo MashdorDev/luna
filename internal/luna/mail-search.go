@@ -31,7 +31,8 @@ import (
 
 // Read-only search for the assistant over every connected Google account with mail
 // access (Gmail API) and Dor's Yahoo address (IMAP). IMAP folders are opened with
-// EXAMINE and bodies fetched with BODY.PEEK, so nothing is marked read anywhere.
+// EXAMINE and bodies fetched with BODY.PEEK, so nothing is marked read by a search;
+// only POST /api/mail/read (mail-read.go) changes read state.
 
 const (
 	mailDefaultIMAPAddr = "imap.mail.yahoo.com:993"
@@ -120,6 +121,7 @@ func newMailSearchHandlerFromEnv(connect *calendarConnect) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /api/mail/search", newMailSearchHandler(token, list))
 	mux.Handle("GET /api/mail/message", newMailMessageHandler(token, list))
+	mux.Handle("POST /api/mail/read", newMailReadHandler(token, list))
 	return mux
 }
 

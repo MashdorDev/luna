@@ -78,6 +78,18 @@ func (c *gmailCache[T]) put(account, id string, value T, ttl time.Duration) {
 	c.entries[strings.ToLower(account)+"/"+id] = gmailCached[T]{value: value, until: now.Add(ttl)}
 }
 
+// Forgets every entry of one account
+func (c *gmailCache[T]) dropAccount(account string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	prefix := strings.ToLower(account) + "/"
+	for key := range c.entries {
+		if strings.HasPrefix(key, prefix) {
+			delete(c.entries, key)
+		}
+	}
+}
+
 // How long to wait before the one retry of a rate-limited call, unless Google says
 var mailGmailBackoff = time.Second
 
@@ -135,21 +147,25 @@ func gmailFetch(request *http.Request) (gjson.Result, error) {
 		return gjson.Result{}, err
 	}
 	if response.StatusCode != http.StatusOK {
-		data := gjson.ParseBytes(body)
-		failure := &gmailError{
-			status:  response.StatusCode,
-			reason:  cmp.Or(data.Get("error.errors.0.reason").String(), data.Get("error.status").String()),
-			message: truncateRunes(data.Get("error.message").String(), 200),
-		}
-		if seconds, err := strconv.Atoi(response.Header.Get("Retry-After")); err == nil && seconds >= 0 {
-			failure.retryAfter = time.Duration(seconds) * time.Second
-		}
-		return gjson.Result{}, failure
+		return gjson.Result{}, gmailErrorFrom(response, body)
 	}
 	if !gjson.ValidBytes(body) {
 		return gjson.Result{}, errors.New("invalid JSON")
 	}
 	return gjson.ParseBytes(body), nil
+}
+
+func gmailErrorFrom(response *http.Response, body []byte) *gmailError {
+	data := gjson.ParseBytes(body)
+	failure := &gmailError{
+		status:  response.StatusCode,
+		reason:  cmp.Or(data.Get("error.errors.0.reason").String(), data.Get("error.status").String()),
+		message: truncateRunes(data.Get("error.message").String(), 200),
+	}
+	if seconds, err := strconv.Atoi(response.Header.Get("Retry-After")); err == nil && seconds >= 0 {
+		failure.retryAfter = time.Duration(seconds) * time.Second
+	}
+	return failure
 }
 
 // mailSources lists the connected Google accounts with mail access, and those without it

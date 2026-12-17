@@ -35,6 +35,65 @@ func (f *fakeMailSearcher) search(ctx context.Context, query mailQuery) ([]mailM
 	return f.messages, f.err
 }
 
+func (f *fakeMailSearcher) message(ctx context.Context, id string) (mailMessage, error) {
+	if f.err != nil {
+		return mailMessage{}, f.err
+	}
+	for _, message := range f.messages {
+		if message.ID == id {
+			return message, nil
+		}
+	}
+	return mailMessage{}, errMailNotFound
+}
+
+func TestMailMessageHandler(t *testing.T) {
+	yahoo := &fakeMailSearcher{messages: []mailMessage{{ID: "INBOX:7", Subject: "Booking", Unread: true}}}
+	broken := &fakeMailSearcher{err: errors.New("imap down")}
+	sources := []mailSource{{"dor@ymail.com", yahoo}, {"work@x.org", broken}}
+	var listErr error
+	handler := newMailMessageHandler("s3cret", func() ([]mailSource, []string, error) {
+		return slices.Clone(sources), []string{"old@x.org"}, listErr
+	})
+	get := func(url, auth string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", url, nil)
+		r.Header.Set("Authorization", auth)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w
+	}
+
+	if w := get("/api/mail/message?account=dor@ymail.com&id=INBOX:7", "Bearer wrong"); w.Code != http.StatusUnauthorized {
+		t.Errorf("bad token: %d", w.Code)
+	}
+	w := get("/api/mail/message?account=DOR@ymail.com&id=INBOX:7", "Bearer s3cret")
+	var got map[string]any
+	json.Unmarshal(w.Body.Bytes(), &got)
+	if w.Code != http.StatusOK || got["account"] != "dor@ymail.com" || got["id"] != "INBOX:7" || got["subject"] != "Booking" || got["unread"] != true {
+		t.Errorf("found: %d %s", w.Code, w.Body)
+	}
+	for url, want := range map[string]int{
+		"/api/mail/message?id=INBOX:7":                       http.StatusBadRequest,
+		"/api/mail/message?account=dor@ymail.com":            http.StatusBadRequest,
+		"/api/mail/message?account=nobody@x.org&id=INBOX:7":  http.StatusNotFound,
+		"/api/mail/message?account=old@x.org&id=INBOX:7":     http.StatusNotFound,
+		"/api/mail/message?account=dor@ymail.com&id=INBOX:8": http.StatusNotFound,
+		"/api/mail/message?account=work@x.org&id=1":          http.StatusBadGateway,
+	} {
+		if w := get(url, "Bearer s3cret"); w.Code != want || strings.Contains(w.Body.String(), "imap down") {
+			t.Errorf("%s: got %d %q, want %d", url, w.Code, w.Body, want)
+		}
+	}
+	// The account list failing is a provider failure unless the mailbox is still listed
+	listErr = errors.New("store unreadable")
+	if w := get("/api/mail/message?account=g@x.org&id=1", "Bearer s3cret"); w.Code != http.StatusBadGateway {
+		t.Errorf("list failed: %d", w.Code)
+	}
+	if w := get("/api/mail/message?account=dor@ymail.com&id=INBOX:7", "Bearer s3cret"); w.Code != http.StatusOK {
+		t.Errorf("list failed, static mailbox: %d", w.Code)
+	}
+}
+
 func TestMailSearchHandler(t *testing.T) {
 	day := func(d int) time.Time { return time.Date(2026, 12, d, 9, 0, 0, 0, time.UTC) }
 	yahoo := &fakeMailSearcher{messages: []mailMessage{{ID: "INBOX:7", Date: day(10), BodyText: "Confirmation 12345"}}}
@@ -246,6 +305,16 @@ func TestIMAPMailSearcher(t *testing.T) {
 		t.Fatal("all folders broken: want an error")
 	}
 	brokenFolders.Store(nil)
+
+	one, err := searcher.message(context.Background(), "Archive:1")
+	if err != nil || one.ID != "Archive:1" || one.Subject != "Booking confirmed" || one.BodyText != "Monterrey hotel Confirmation MTY-778" || !one.Unread {
+		t.Fatalf("by id: got %+v, %v", one, err)
+	}
+	for _, id := range []string{"Archive:2", "Missing:1", "Archive", "Archive:x", ":1"} {
+		if _, err := searcher.message(context.Background(), id); !errors.Is(err, errMailNotFound) {
+			t.Errorf("%s: want not found, got %v", id, err)
+		}
+	}
 
 	for _, folder := range []string{"INBOX", "Archive"} {
 		status, err := user.Status(folder, &imap.StatusOptions{NumUnseen: true})

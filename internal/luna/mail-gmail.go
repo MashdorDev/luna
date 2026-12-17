@@ -181,11 +181,8 @@ func (connect *calendarConnect) mailSources() (sources []mailSource, skipped []s
 	return sources, skipped, nil
 }
 
-func (s *gmailSearcher) search(ctx context.Context, query mailQuery) ([]mailMessage, error) {
-	token, err := s.token(ctx)
-	if err != nil {
-		return nil, err
-	}
+// A Gmail GET for one request's work, within the account's slots, retried once if rate limited
+func (s *gmailSearcher) getter(ctx context.Context, token string) func(path string, params url.Values) (gjson.Result, error) {
 	slots := gmailAccountSlots(s.account)
 	fetch := func(path string, params url.Values) (gjson.Result, error) {
 		select {
@@ -224,6 +221,15 @@ func (s *gmailSearcher) search(ctx context.Context, query mailQuery) ([]mailMess
 		}
 		return fetch(path, params)
 	}
+	return get
+}
+
+func (s *gmailSearcher) search(ctx context.Context, query mailQuery) ([]mailMessage, error) {
+	token, err := s.token(ctx)
+	if err != nil {
+		return nil, err
+	}
+	get := s.getter(ctx, token)
 
 	list, err := get("/messages", url.Values{"q": {query.raw}, "maxResults": {strconv.Itoa(query.limit)}})
 	if err != nil {
@@ -299,6 +305,40 @@ func (s *gmailSearcher) search(ctx context.Context, query mailQuery) ([]mailMess
 		return nil, errors.Join(failed...)
 	}
 	return out, nil
+}
+
+func (s *gmailSearcher) message(ctx context.Context, id string) (mailMessage, error) {
+	token, err := s.token(ctx)
+	if err != nil {
+		return mailMessage{}, err
+	}
+	get := s.getter(ctx, token)
+	message, ok := mailGmailMessages.get(s.account, id)
+	if !ok {
+		data, err := get("/messages/"+url.PathEscape(id), url.Values{"format": {"full"}})
+		var failure *gmailError
+		// Gmail answers 400 "Invalid id value" for an id it could never have issued
+		if errors.As(err, &failure) && (failure.status == http.StatusNotFound || failure.status == http.StatusBadRequest) {
+			return mailMessage{}, errMailNotFound
+		}
+		if err != nil {
+			return mailMessage{}, fmt.Errorf("reading message: %w", err)
+		}
+		message = gmailMessage(data)
+		mailGmailMessages.put(s.account, id, message, mailGmailMessageTTL)
+	}
+	info, ok := mailGmailThreads.get(s.account, message.ThreadID)
+	if !ok {
+		if data, err := get("/threads/"+url.PathEscape(message.ThreadID), url.Values{"format": {"minimal"}}); err == nil {
+			info = gmailThreadInfo(data)
+			mailGmailThreads.put(s.account, message.ThreadID, info, mailGmailThreadTTL)
+		}
+	}
+	message.DorRepliedLast = info.repliedLast
+	if unread, ok := info.unread[message.ID]; ok {
+		message.Unread = unread
+	}
+	return message, nil
 }
 
 // What a minimal thread read tells about a search's hits, fresher than a cached message

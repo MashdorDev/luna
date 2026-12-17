@@ -169,3 +169,46 @@ func TestGmailSearcherSharesAccountSlots(t *testing.T) {
 		t.Errorf("%d calls in flight, cap is %d", peak.Load(), mailGmailParallel)
 	}
 }
+
+func TestGmailSearcherCachesReads(t *testing.T) {
+	mailGmailMessages, mailGmailThreads = newGmailCache[mailMessage](), newGmailCache[gmailThread]()
+	var calls atomic.Int32
+	gmail := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		switch r.URL.Path {
+		case "/messages":
+			w.Write([]byte(`{"messages":[{"id":"c1","threadId":"ct1"},{"id":"c2","threadId":"ct1"}]}`))
+		case "/threads/ct1":
+			// c1 was read in Gmail after its message read was cached
+			w.Write([]byte(`{"messages":[{"id":"c1","labelIds":["INBOX"]},{"id":"c2","labelIds":["UNREAD","SENT"]}]}`))
+		default:
+			w.Write([]byte(`{"id":"` + strings.TrimPrefix(r.URL.Path, "/messages/") + `","threadId":"ct1","labelIds":["UNREAD"]}`))
+		}
+	}))
+	defer gmail.Close()
+	mailGmailAPI = gmail.URL
+	defer func() { mailGmailAPI = "https://gmail.googleapis.com/gmail/v1/users/me" }()
+
+	search := func(account string) []mailMessage {
+		searcher := &gmailSearcher{account: account, token: func(ctx context.Context) (string, error) { return "access", nil }}
+		got, err := searcher.search(t.Context(), mailQuery{raw: "x", limit: 5})
+		if err != nil || len(got) != 2 || got[0].Unread || !got[1].Unread || got[1].ID != "c2" || got[1].DorRepliedLast == nil || !*got[1].DorRepliedLast {
+			t.Fatalf("got %+v %v", got, err)
+		}
+		return got
+	}
+	// List, two message reads, one thread read; then a repeat costs only the list
+	search("cache@x.org")
+	if calls.Load() != 4 {
+		t.Fatalf("first search made %d calls", calls.Load())
+	}
+	search("Cache@x.org")
+	if calls.Load() != 5 {
+		t.Fatalf("repeat search made %d calls", calls.Load()-4)
+	}
+	// Another account sharing the ids reads its own copies
+	search("other@x.org")
+	if calls.Load() != 9 {
+		t.Fatalf("other account made %d calls", calls.Load()-5)
+	}
+}

@@ -201,3 +201,98 @@ func TestSameOriginIgnoresThePortTheProxyDrops(t *testing.T) {
 		t.Fatal("other host accepted")
 	}
 }
+
+func TestCalendarReconnectAddsMailAndKeepsCalendars(t *testing.T) {
+	google := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token":
+			r.ParseForm()
+			if r.Form.Get("grant_type") == "refresh_token" {
+				w.Write([]byte(`{"access_token":"fresh-` + r.Form.Get("refresh_token") + `","expires_in":3600}`))
+				return
+			}
+			w.Write([]byte(`{"access_token":"access","refresh_token":"mail-refresh","scope":"` + calendarGmailSend + ` https://www.googleapis.com/auth/calendar.events ` + calendarGmailRead + `"}`))
+		case "/users/me/calendarList":
+			w.Write([]byte(`{"items":[{"id":"sam@x.org","summary":"sam@x.org","primary":true}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer google.Close()
+	calendarGoogleTokenURL, calendarGoogleAPI = google.URL+"/token", google.URL
+	defer func() {
+		calendarGoogleTokenURL, calendarGoogleAPI = "https://oauth2.googleapis.com/token", "https://www.googleapis.com/calendar/v3"
+	}()
+
+	config := &calendarConnectConfig{Redirect: "http://luna.test/api/calendar/connect/callback", Key: "a long random test key", Store: filepath.Join(t.TempDir(), "accounts.enc"),
+		Apps: []calendarConnectApp{{Label: "Google account", ClientID: "web-id", ClientSecret: "web-secret"}}}
+	seed, _ := newCalendarConnect(config)
+	// Saved before mail was asked for, so it has no scopes
+	if err := seed.save(calendarStore{Accounts: []calendarAccount{{Email: "sam@x.org", ClientID: "web-id", Refresh: "old-refresh", Calendars: []calendarStored{{ID: "sam@x.org", Name: "Sam", Remind: true}}}}}); err != nil {
+		t.Fatal(err)
+	}
+	hub, err := newCalendarHub(calendarConfig{Connect: config})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := &application{calendar: hub}
+	do := func(target string, form url.Values, cookie *http.Cookie) *httptest.ResponseRecorder {
+		request := httptest.NewRequest("GET", target, nil)
+		if form != nil {
+			request = httptest.NewRequest("POST", target, strings.NewReader(form.Encode()))
+			request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			request.Header.Set("Origin", "http://luna.test")
+		}
+		if cookie != nil {
+			request.AddCookie(cookie)
+		}
+		recorder := httptest.NewRecorder()
+		switch {
+		case strings.HasSuffix(request.URL.Path, "/start"):
+			app.handleCalendarConnectStart(recorder, request)
+		case strings.HasSuffix(request.URL.Path, "/callback"):
+			app.handleCalendarConnectCallback(recorder, request)
+		case strings.HasSuffix(request.URL.Path, "/save"):
+			app.handleCalendarConnectSave(recorder, request)
+		default:
+			app.handleCalendarConnect(recorder, request)
+		}
+		return recorder
+	}
+
+	if body := do("http://luna.test/api/calendar/connect", nil, nil).Body.String(); !strings.Contains(body, "No mail access") || !strings.Contains(body, ">Reconnect<") {
+		t.Fatalf("old account not marked: %.600s", body)
+	}
+	token, mail, err := hub.connect.accessToken(t.Context(), "SAM@x.org")
+	if err != nil || token != "fresh-old-refresh" || mail {
+		t.Fatalf("old account token %q %v %v", token, mail, err)
+	}
+
+	start := do("http://luna.test/api/calendar/connect/start", url.Values{"app": {"0"}}, nil)
+	location, _ := url.Parse(start.Header().Get("Location"))
+	if scope := location.Query().Get("scope"); !strings.Contains(scope, calendarGmailRead) || !strings.Contains(scope, calendarGmailSend) {
+		t.Fatalf("scope %q", scope)
+	}
+	state, cookie := location.Query().Get("state"), start.Result().Cookies()[0]
+	if body := do("http://luna.test/api/calendar/connect/callback?state="+state+"&code=c", nil, cookie).Body.String(); !strings.Contains(body, "already added") {
+		t.Fatalf("picker: %.600s", body)
+	}
+	// Saving with nothing new picked only swaps the key
+	if saved := do("http://luna.test/api/calendar/connect/save", url.Values{"state": {state}}, cookie); saved.Code != http.StatusSeeOther {
+		t.Fatalf("save: %d", saved.Code)
+	}
+	store, _ := hub.connect.load()
+	if len(store.Accounts) != 1 || store.Accounts[0].Refresh != "mail-refresh" || len(store.Accounts[0].Calendars) != 1 || !store.Accounts[0].hasMail() {
+		t.Fatalf("store after reconnect %+v", store)
+	}
+	if body := do("http://luna.test/api/calendar/connect", nil, nil).Body.String(); strings.Contains(body, "No mail access") {
+		t.Fatal("reconnected account still marked")
+	}
+	token, mail, err = hub.connect.accessToken(t.Context(), "sam@x.org")
+	if err != nil || token != "fresh-mail-refresh" || !mail {
+		t.Fatalf("reconnected token %q %v %v", token, mail, err)
+	}
+	if _, _, err := hub.connect.accessToken(t.Context(), "nobody@x.org"); err == nil {
+		t.Fatal("unknown account gave a token")
+	}
+}

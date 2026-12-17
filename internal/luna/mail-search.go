@@ -350,11 +350,8 @@ func (s *imapMailSearcher) login(ctx context.Context) (client *imapclient.Client
 
 // Reads one message by the folder:uid id that search gives, with EXAMINE and BODY.PEEK
 func (s *imapMailSearcher) message(ctx context.Context, id string) (mailMessage, error) {
-	// A folder name may hold a colon; the uid follows the last one
-	at := strings.LastIndex(id, ":")
-	folder := id[:max(at, 0)]
-	uid, err := strconv.ParseUint(id[at+1:], 10, 32)
-	if folder == "" || err != nil || uid == 0 {
+	folder, uid, ok := parseIMAPMailID(id)
+	if !ok {
 		return mailMessage{}, errMailNotFound
 	}
 	s.mu.Lock()

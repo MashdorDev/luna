@@ -2,6 +2,7 @@ package luna
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -9,6 +10,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapserver"
+	"github.com/emersion/go-imap/v2/imapserver/imapmemserver"
 )
 
 type fakeMailMarker struct {
@@ -144,5 +149,53 @@ func TestGmailMarkRead(t *testing.T) {
 		if got, _ := json.Marshal(bodies[i]); string(got) != w {
 			t.Errorf("body %d: %s, want %s", i, got, w)
 		}
+	}
+}
+
+func TestIMAPMarkRead(t *testing.T) {
+	user := imapmemserver.NewUser("dor", "app-password")
+	user.Create("INBOX", nil)
+	for range 2 {
+		if _, err := user.Append("INBOX", strings.NewReader("Subject: hi\r\n\r\nbody\r\n"), &imap.AppendOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mem := imapmemserver.New()
+	mem.AddUser(user)
+	tlsServer := httptest.NewUnstartedServer(nil)
+	tlsServer.StartTLS()
+	defer tlsServer.Close()
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: tlsServer.TLS.Certificates})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := imapserver.New(&imapserver.Options{
+		NewSession: func(*imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {
+			return mem.NewSession(), nil, nil
+		},
+		Caps:         imap.CapSet{imap.CapIMAP4rev1: {}},
+		InsecureAuth: true,
+	})
+	go server.Serve(ln)
+	defer server.Close()
+	searcher := &imapMailSearcher{addr: ln.Addr().String(), user: "dor", password: "app-password",
+		tlsConfig: tlsServer.Client().Transport.(*http.Transport).TLSClientConfig}
+	unseen := func() uint32 {
+		status, _ := user.Status("INBOX", &imap.StatusOptions{NumUnseen: true})
+		return *status.NumUnseen
+	}
+
+	results := searcher.markRead(t.Context(), []string{"INBOX:1", "nope", "Gone:3", "INBOX:9"}, true)
+	if !results[0].OK || results[1].OK || results[2].OK || results[2].ID != "Gone:3" || results[3].OK || results[3].Error != errMailNotFound.Error() {
+		t.Fatalf("results %+v", results)
+	}
+	if n := unseen(); n != 1 {
+		t.Fatalf("unseen after read: %d", n)
+	}
+	if results = searcher.markRead(t.Context(), []string{"INBOX:1", "INBOX:2"}, true); !results[1].OK || unseen() != 0 {
+		t.Fatalf("both read: %+v unseen %d", results, unseen())
+	}
+	if results = searcher.markRead(t.Context(), []string{"INBOX:2"}, false); !results[0].OK || unseen() != 1 {
+		t.Fatalf("unread: %+v unseen %d", results, unseen())
 	}
 }

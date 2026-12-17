@@ -78,6 +78,17 @@ func (c *gmailCache[T]) put(account, id string, value T, ttl time.Duration) {
 	c.entries[strings.ToLower(account)+"/"+id] = gmailCached[T]{value: value, until: now.Add(ttl)}
 }
 
+// Changes a live entry in place, keeping its expiry
+func (c *gmailCache[T]) update(account, id string, change func(*T)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	key := strings.ToLower(account) + "/" + id
+	if entry, ok := c.entries[key]; ok && !time.Now().After(entry.until) {
+		change(&entry.value)
+		c.entries[key] = entry
+	}
+}
+
 // Forgets every entry of one account
 func (c *gmailCache[T]) dropAccount(account string) {
 	c.mu.Lock()

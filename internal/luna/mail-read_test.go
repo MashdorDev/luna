@@ -123,6 +123,7 @@ func TestGmailMarkRead(t *testing.T) {
 
 	searcher := &gmailSearcher{account: "dor@gmail.com", modify: true, token: func(context.Context) (string, error) { return "access", nil }}
 	mailGmailThreads.put("dor@gmail.com", "t1", gmailThread{unread: map[string]bool{"m1": true}}, mailGmailThreadTTL)
+	mailGmailMessages.put("dor@gmail.com", "m1", mailMessage{ID: "m1", Subject: "hi", Unread: true}, mailGmailMessageTTL)
 	results := searcher.markRead(t.Context(), []string{"m1", "m2"}, true)
 	if len(results) != 2 || !results[0].OK || !results[1].OK {
 		t.Fatalf("results %+v", results)
@@ -130,9 +131,20 @@ func TestGmailMarkRead(t *testing.T) {
 	if _, cached := mailGmailThreads.get("dor@gmail.com", "t1"); cached {
 		t.Error("thread cache kept the old unread state")
 	}
+	if cached, _ := mailGmailMessages.get("dor@gmail.com", "m1"); cached.Unread || cached.Subject != "hi" {
+		t.Errorf("cached message after read: %+v", cached)
+	}
 	results = searcher.markRead(t.Context(), []string{"m1"}, false)
 	if !results[0].OK {
 		t.Fatalf("unread %+v", results)
+	}
+	if cached, _ := mailGmailMessages.get("dor@gmail.com", "m1"); !cached.Unread {
+		t.Error("cached message still read after marking unread")
+	}
+	// A failed mark leaves the cache as it was
+	searcher.markRead(t.Context(), []string{"m1", "bad"}, true)
+	if cached, _ := mailGmailMessages.get("dor@gmail.com", "m1"); !cached.Unread {
+		t.Error("failed mark changed the cached message")
 	}
 	results = searcher.markRead(t.Context(), []string{"m1", "bad"}, true)
 	if results[0].OK || results[1].OK || !strings.Contains(results[1].Error, "Invalid id value") {

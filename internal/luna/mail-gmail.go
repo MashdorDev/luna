@@ -28,16 +28,16 @@ const mailGmailParallel = 8
 // Gmail counts quota units per user per minute: a list or message read costs 5 and a
 // thread read 10, so a 50-message search costs about 600 and the third one inside a
 // minute got "403 rateLimitExceeded". Reads are cached so repeat searches cost a list.
-// A message only changes by its labels (unread); a thread's newest sender changes on
-// a reply, so it is kept for less.
+// A message's content never changes; its unread state and the thread's newest sender
+// come from the thread read, which is kept for a minute.
 const (
 	mailGmailMessageTTL = 10 * time.Minute
-	mailGmailThreadTTL  = 2 * time.Minute
+	mailGmailThreadTTL  = time.Minute
 )
 
 var (
 	mailGmailMessages = newGmailCache[mailMessage]()
-	mailGmailThreads  = newGmailCache[*bool]()
+	mailGmailThreads  = newGmailCache[gmailThread]()
 )
 
 // Values per account and Gmail id, each until its own expiry
@@ -243,7 +243,7 @@ func (s *gmailSearcher) search(ctx context.Context, query mailQuery) ([]mailMess
 			}
 		}
 	}
-	repliedLast := make([]*bool, len(threads))
+	threadInfo := make([]gmailThread, len(threads))
 	var wg sync.WaitGroup
 	run := func(work func()) {
 		wg.Add(1)
@@ -270,14 +270,14 @@ func (s *gmailSearcher) search(ctx context.Context, query mailQuery) ([]mailMess
 	}
 	for i, thread := range threads {
 		if cached, ok := mailGmailThreads.get(s.account, thread); ok {
-			repliedLast[i] = cached
+			threadInfo[i] = cached
 			continue
 		}
 		run(func() {
 			// minimal carries each message's labels, oldest first, and no bodies
 			if data, err := get("/threads/"+url.PathEscape(thread), url.Values{"format": {"minimal"}}); err == nil {
-				repliedLast[i] = gmailSentLast(data)
-				mailGmailThreads.put(s.account, thread, repliedLast[i], mailGmailThreadTTL)
+				threadInfo[i] = gmailThreadInfo(data)
+				mailGmailThreads.put(s.account, thread, threadInfo[i], mailGmailThreadTTL)
 			}
 		})
 	}
@@ -287,7 +287,10 @@ func (s *gmailSearcher) search(ctx context.Context, query mailQuery) ([]mailMess
 	for i, message := range messages {
 		if failed[i] == nil {
 			if index, ok := threadIndex[message.ThreadID]; ok {
-				message.DorRepliedLast = repliedLast[index]
+				message.DorRepliedLast = threadInfo[index].repliedLast
+				if unread, ok := threadInfo[index].unread[message.ID]; ok {
+					message.Unread = unread
+				}
 			}
 			out = append(out, message)
 		}
@@ -296,6 +299,24 @@ func (s *gmailSearcher) search(ctx context.Context, query mailQuery) ([]mailMess
 		return nil, errors.Join(failed...)
 	}
 	return out, nil
+}
+
+// What a minimal thread read tells about a search's hits, fresher than a cached message
+type gmailThread struct {
+	repliedLast *bool
+	unread      map[string]bool // message id -> unread
+}
+
+func gmailThreadInfo(thread gjson.Result) gmailThread {
+	info := gmailThread{repliedLast: gmailSentLast(thread), unread: map[string]bool{}}
+	for _, message := range thread.Get("messages").Array() {
+		unread := false
+		for _, label := range message.Get("labelIds").Array() {
+			unread = unread || label.String() == "UNREAD"
+		}
+		info.unread[message.Get("id").String()] = unread
+	}
+	return info
 }
 
 // Whether the newest message in a thread, drafts aside, is one the account sent

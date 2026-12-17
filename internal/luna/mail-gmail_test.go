@@ -171,7 +171,7 @@ func TestGmailSearcherSharesAccountSlots(t *testing.T) {
 }
 
 func TestGmailSearcherCachesReads(t *testing.T) {
-	mailGmailMessages, mailGmailThreads = newGmailCache[mailMessage](), newGmailCache[*bool]()
+	mailGmailMessages, mailGmailThreads = newGmailCache[mailMessage](), newGmailCache[gmailThread]()
 	var calls atomic.Int32
 	gmail := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -179,7 +179,8 @@ func TestGmailSearcherCachesReads(t *testing.T) {
 		case "/messages":
 			w.Write([]byte(`{"messages":[{"id":"c1","threadId":"ct1"},{"id":"c2","threadId":"ct1"}]}`))
 		case "/threads/ct1":
-			w.Write([]byte(`{"messages":[{"labelIds":["SENT"]}]}`))
+			// c1 was read in Gmail after its message read was cached
+			w.Write([]byte(`{"messages":[{"id":"c1","labelIds":["INBOX"]},{"id":"c2","labelIds":["UNREAD","SENT"]}]}`))
 		default:
 			w.Write([]byte(`{"id":"` + strings.TrimPrefix(r.URL.Path, "/messages/") + `","threadId":"ct1","labelIds":["UNREAD"]}`))
 		}
@@ -191,7 +192,7 @@ func TestGmailSearcherCachesReads(t *testing.T) {
 	search := func(account string) []mailMessage {
 		searcher := &gmailSearcher{account: account, token: func(ctx context.Context) (string, error) { return "access", nil }}
 		got, err := searcher.search(t.Context(), mailQuery{raw: "x", limit: 5})
-		if err != nil || len(got) != 2 || got[1].ID != "c2" || got[1].DorRepliedLast == nil || !*got[1].DorRepliedLast {
+		if err != nil || len(got) != 2 || got[0].Unread || !got[1].Unread || got[1].ID != "c2" || got[1].DorRepliedLast == nil || !*got[1].DorRepliedLast {
 			t.Fatalf("got %+v %v", got, err)
 		}
 		return got

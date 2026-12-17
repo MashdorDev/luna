@@ -3,6 +3,7 @@ package luna
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -68,9 +69,23 @@ func TestGmailSearcher(t *testing.T) {
 		t.Errorf("m2 %+v", m2)
 	}
 
+	// By id, under another account so nothing comes from the search's cache
+	byID := &gmailSearcher{account: "byid@x.org", token: searcher.token}
+	if got, err := byID.message(t.Context(), "m1"); err != nil || got.Subject != m1.Subject || got.BodyText != m1.BodyText ||
+		!got.Unread || got.DorRepliedLast == nil || !*got.DorRepliedLast {
+		t.Errorf("by id %+v %v", got, err)
+	}
+	if _, err := byID.message(t.Context(), "gone"); !errors.Is(err, errMailNotFound) {
+		t.Errorf("unknown id: %v", err)
+	}
+
 	searcher.token = func(ctx context.Context) (string, error) { return "expired", nil }
 	if _, err := searcher.search(t.Context(), mailQuery{raw: "x", limit: 5}); err == nil {
 		t.Error("refused token gave no error")
+	}
+	byID.token = searcher.token
+	if _, err := byID.message(t.Context(), "m9"); err == nil || errors.Is(err, errMailNotFound) {
+		t.Errorf("refused token by id: %v", err)
 	}
 }
 

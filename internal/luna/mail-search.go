@@ -71,7 +71,11 @@ type mailQuery struct {
 
 type mailSearcher interface {
 	search(ctx context.Context, query mailQuery) ([]mailMessage, error)
+	// One message by the id search gave it, or errMailNotFound
+	message(ctx context.Context, id string) (mailMessage, error)
 }
+
+var errMailNotFound = errors.New("no such message")
 
 type mailSource struct {
 	account  string
@@ -106,16 +110,21 @@ func newMailSearchHandlerFromEnv(connect *calendarConnect) http.Handler {
 		return nil
 	}
 	slog.Info("Mail search enabled", "imap", user != "" && password != "", "google", connect != nil)
-	return newMailSearchHandler(token, func() ([]mailSource, []string, error) {
+	list := func() ([]mailSource, []string, error) {
 		if connect == nil {
 			return static, nil, nil
 		}
 		google, skipped, err := connect.mailSources()
 		return append(slices.Clone(static), google...), skipped, err
-	})
+	}
+	mux := http.NewServeMux()
+	mux.Handle("GET /api/mail/search", newMailSearchHandler(token, list))
+	mux.Handle("GET /api/mail/message", newMailMessageHandler(token, list))
+	return mux
 }
 
-func newMailSearchHandler(token string, list mailSourceList) http.Handler {
+// Wraps a mail handler in the assistant's bearer token check
+func mailAuth(token string, next http.HandlerFunc) http.Handler {
 	want := sha256.Sum256([]byte("Bearer " + token))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got := sha256.Sum256([]byte(r.Header.Get("Authorization")))
@@ -123,6 +132,51 @@ func newMailSearchHandler(token string, list mailSourceList) http.Handler {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
+		next(w, r)
+	})
+}
+
+// GET ?account=&id= gives one message, with the fields of a search result
+func newMailMessageHandler(token string, list mailSourceList) http.Handler {
+	return mailAuth(token, func(w http.ResponseWriter, r *http.Request) {
+		account, id := r.URL.Query().Get("account"), r.URL.Query().Get("id")
+		if account == "" || id == "" {
+			http.Error(w, "account and id are required", http.StatusBadRequest)
+			return
+		}
+		sources, _, err := list()
+		index := slices.IndexFunc(sources, func(s mailSource) bool { return strings.EqualFold(s.account, account) })
+		if index < 0 {
+			if err != nil {
+				slog.Error("Connected mail accounts could not be read", "error", err)
+				http.Error(w, "connected accounts unreadable", http.StatusBadGateway)
+				return
+			}
+			http.Error(w, "no such mailbox", http.StatusNotFound)
+			return
+		}
+		source := sources[index]
+		ctx, cancel := context.WithTimeout(r.Context(), mailAccountTimeout)
+		defer cancel()
+		message, err := source.searcher.message(ctx, id)
+		if errors.Is(err, errMailNotFound) {
+			http.Error(w, "no such message", http.StatusNotFound)
+			return
+		}
+		if err != nil {
+			slog.Error("Mail read failed", "account", source.account, "error", err)
+			http.Error(w, "mail read failed", http.StatusBadGateway)
+			return
+		}
+		message.Account = source.account
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		json.NewEncoder(w).Encode(message)
+	})
+}
+
+func newMailSearchHandler(token string, list mailSourceList) http.Handler {
+	return mailAuth(token, func(w http.ResponseWriter, r *http.Request) {
 		query, ok := parseMailQuery(r.URL.Query().Get("q"), time.Now())
 		if !ok {
 			http.Error(w, "q needs 1 to 20 terms", http.StatusBadRequest)
@@ -271,26 +325,75 @@ type imapMailSearcher struct {
 	mu        sync.Mutex
 }
 
+// Logs in for one command; the caller holds s.mu and calls done when finished
+func (s *imapMailSearcher) login(ctx context.Context) (client *imapclient.Client, done func(), err error) {
+	dialer := &tls.Dialer{NetDialer: &net.Dialer{Timeout: 10 * time.Second}, Config: s.tlsConfig}
+	conn, err := dialer.DialContext(ctx, "tcp", s.addr)
+	if err != nil {
+		return nil, nil, fmt.Errorf("dialing: %w", err)
+	}
+	client = imapclient.New(conn, nil)
+	// Closing the connection is the only way to cut a command short
+	stop := context.AfterFunc(ctx, func() { client.Close() })
+	done = func() {
+		stop()
+		client.Close()
+	}
+	if err := client.Login(s.user, s.password).Wait(); err != nil {
+		done()
+		return nil, nil, fmt.Errorf("logging in: %w", err)
+	}
+	return client, done, nil
+}
+
+// Reads one message by the folder:uid id that search gives, with EXAMINE and BODY.PEEK
+func (s *imapMailSearcher) message(ctx context.Context, id string) (mailMessage, error) {
+	// A folder name may hold a colon; the uid follows the last one
+	at := strings.LastIndex(id, ":")
+	folder := id[:max(at, 0)]
+	uid, err := strconv.ParseUint(id[at+1:], 10, 32)
+	if folder == "" || err != nil || uid == 0 {
+		return mailMessage{}, errMailNotFound
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	client, done, err := s.login(ctx)
+	if err != nil {
+		return mailMessage{}, err
+	}
+	defer done()
+	defer func() { client.Logout().Wait() }()
+
+	if _, err := client.Select(folder, &imap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
+		var refused *imap.Error
+		// A missing folder is NO with NONEXISTENT or no code; UNAVAILABLE and the rest are failures
+		if errors.As(err, &refused) && refused.Type == imap.StatusResponseTypeNo &&
+			(refused.Code == "" || refused.Code == imap.ResponseCodeNonExistent) {
+			return mailMessage{}, errMailNotFound
+		}
+		return mailMessage{}, fmt.Errorf("examining %s: %w", folder, err)
+	}
+	section := &imap.FetchItemBodySection{Peek: true, Partial: &imap.SectionPartial{Size: mailFetchCap}}
+	messages, err := fetchMailFolder(client, folder, []imap.UID{imap.UID(uid)}, section)
+	if err != nil {
+		return mailMessage{}, err
+	}
+	if len(messages) == 0 {
+		return mailMessage{}, errMailNotFound
+	}
+	return messages[0], nil
+}
+
 func (s *imapMailSearcher) search(ctx context.Context, query mailQuery) ([]mailMessage, error) {
 	limit := query.limit
 	// One session at a time, so a retrying caller cannot pile up logins on the app password
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
-	dialer := &tls.Dialer{NetDialer: &net.Dialer{Timeout: 10 * time.Second}, Config: s.tlsConfig}
-	conn, err := dialer.DialContext(ctx, "tcp", s.addr)
+	client, done, err := s.login(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("dialing: %w", err)
+		return nil, err
 	}
-	client := imapclient.New(conn, nil)
-	// Closing the connection is the only way to cut a command short
-	stop := context.AfterFunc(ctx, func() { client.Close() })
-	defer stop()
-	defer client.Close()
-
-	if err := client.Login(s.user, s.password).Wait(); err != nil {
-		return nil, fmt.Errorf("logging in: %w", err)
-	}
+	defer done()
 
 	folders := []string{"INBOX"}
 	list, err := client.List("", "*", nil).Collect()
@@ -363,7 +466,11 @@ func searchMailFolder(client *imapclient.Client, folder string, criteria *imap.S
 	// UIDs grow with arrival, so the highest ones are the newest
 	slices.Sort(uids)
 	uids = uids[max(0, len(uids)-limit):]
+	return fetchMailFolder(client, folder, uids, section)
+}
 
+// Fetches the given uids from the folder already examined
+func fetchMailFolder(client *imapclient.Client, folder string, uids []imap.UID, section *imap.FetchItemBodySection) ([]mailMessage, error) {
 	fetched, err := client.Fetch(imap.UIDSetNum(uids...), &imap.FetchOptions{
 		UID: true, Envelope: true, Flags: true, InternalDate: true, BodySection: []*imap.FetchItemBodySection{section},
 	}).Collect()

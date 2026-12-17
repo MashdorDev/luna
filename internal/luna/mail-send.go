@@ -86,6 +86,9 @@ type mailSendHandler struct {
 }
 
 // Returns nil, and the route stays unmounted, without the API token or any account to send from
+// The display name on every From header Luna sends
+const mailFromName = "Dor Zairi"
+
 func newMailSendHandlerFromEnv(connect *calendarConnect) http.Handler {
 	token := os.Getenv("LUNA_MAIL_API_TOKEN")
 	user, password := os.Getenv("LUNA_YMAIL_USER"), os.Getenv("LUNA_YMAIL_APP_PASSWORD")
@@ -269,7 +272,7 @@ func buildMailMessage(req mailSendRequest, reply mailReplyHeaders, messageID str
 			subject = "Re: " + subject
 		}
 	}
-	header("From", req.Account)
+	header("From", (&mail.Address{Name: mailFromName, Address: req.Account}).String())
 	header("To", addresses(req.To))
 	header("Cc", addresses(req.Cc))
 	header("Subject", mime.QEncoding.Encode("utf-8", subject))

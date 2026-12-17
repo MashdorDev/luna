@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
@@ -251,10 +252,21 @@ func sendGmail(ctx context.Context, token string, req mailSendRequest) (mailSent
 // Gmail fills in Message-ID itself, so messageID is empty there.
 func buildMailMessage(req mailSendRequest, reply mailReplyHeaders, messageID string) []byte {
 	var b strings.Builder
+	// Folds at spaces so each line stays within mailHeaderLine where the words allow
 	header := func(name, value string) {
-		if value = strings.Join(strings.Fields(value), " "); value != "" {
-			b.WriteString(name + ": " + value + "\r\n")
+		words := strings.Fields(value)
+		if len(words) == 0 {
+			return
 		}
+		line := name + ": " + words[0]
+		for _, word := range words[1:] {
+			if len(line)+1+len(word) > mailHeaderLine {
+				b.WriteString(line + "\r\n")
+				line = ""
+			}
+			line += " " + word
+		}
+		b.WriteString(line + "\r\n")
 	}
 	addresses := func(list []string) string {
 		var out []string
@@ -275,7 +287,7 @@ func buildMailMessage(req mailSendRequest, reply mailReplyHeaders, messageID str
 	header("From", (&mail.Address{Name: mailFromName, Address: req.Account}).String())
 	header("To", addresses(req.To))
 	header("Cc", addresses(req.Cc))
-	header("Subject", mime.QEncoding.Encode("utf-8", subject))
+	header("Subject", mailEncodeSubject(subject))
 	header("Date", time.Now().Format(time.RFC1123Z))
 	header("Message-ID", messageID)
 	header("In-Reply-To", reply.messageID)
@@ -291,6 +303,35 @@ func buildMailMessage(req mailSendRequest, reply mailReplyHeaders, messageID str
 	}
 	b.WriteString(body + "\r\n")
 	return []byte(b.String())
+}
+
+// The longest header line written, as RFC 2047 asks of lines holding encoded words
+const mailHeaderLine = 76
+
+// Bytes of UTF-8 per encoded word: 39 encode to 52 base64 characters, so a word is 64
+// long and fits after "Subject: " and on a folded line
+const mailSubjectChunk = 39
+
+// mailEncodeSubject leaves a plain ASCII subject alone and otherwise writes it as
+// B-encoded words split on rune boundaries. Every word is encoded, because the space a
+// fold leaves between two encoded words is dropped on decoding but kept next to plain text.
+func mailEncodeSubject(subject string) string {
+	if mime.BEncoding.Encode("utf-8", subject) == subject {
+		return subject
+	}
+	var words []string
+	for len(subject) > 0 {
+		end := 0
+		for _, r := range subject {
+			if end+utf8.RuneLen(r) > mailSubjectChunk {
+				break
+			}
+			end += utf8.RuneLen(r)
+		}
+		words = append(words, "=?utf-8?b?"+base64.StdEncoding.EncodeToString([]byte(subject[:end]))+"?=")
+		subject = subject[end:]
+	}
+	return strings.Join(words, " ")
 }
 
 // mailAccount is true when the address is stored with a key that may send mail

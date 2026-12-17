@@ -213,3 +213,36 @@ func TestIMAPReplyHeaders(t *testing.T) {
 		t.Error("the original was marked read")
 	}
 }
+
+func TestBuildMailMessageFoldsLongSubject(t *testing.T) {
+	subject := strings.Repeat("ארוחת ערב עם המשפחה ביום שישי, ", 12) + "done"
+	to := make([]string, 8)
+	for i := range to {
+		to[i] = "someone.with.a.long.name" + strings.Repeat("x", i) + "@example.com"
+	}
+	raw := buildMailMessage(mailSendRequest{Account: "dorzairi@ymail.com", To: to, Subject: subject, Body: "hi"}, mailReplyHeaders{}, "<id@ymail.com>")
+	head, _, _ := strings.Cut(string(raw), "\r\n\r\n")
+	folds := 0
+	for _, line := range strings.Split(head, "\r\n") {
+		if len(line) > mailHeaderLine {
+			t.Errorf("line of %d: %q", len(line), line)
+		}
+		if strings.HasPrefix(line, " ") {
+			folds++
+		}
+	}
+	if folds < 2 {
+		t.Errorf("only %d folded lines in\n%s", folds, head)
+	}
+	msg := parseSent(t, raw)
+	decoded, err := new(mime.WordDecoder).DecodeHeader(msg.Header.Get("Subject"))
+	if err != nil || decoded != subject {
+		t.Errorf("subject decoded %q, %v", decoded, err)
+	}
+	if list, err := msg.Header.AddressList("To"); err != nil || len(list) != len(to) {
+		t.Errorf("to %v, %v", list, err)
+	}
+	if got := mailEncodeSubject("Re: Dinner"); got != "Re: Dinner" {
+		t.Errorf("ascii subject %q", got)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime"
 	"net/http"
@@ -204,7 +205,7 @@ func TestIMAPReplyHeaders(t *testing.T) {
 	if err != nil || got != (mailReplyHeaders{messageID: "<orig@yahoo.com>", references: "<root@x.com>", subject: "שלום"}) {
 		t.Fatalf("got %+v, %v", got, err)
 	}
-	if _, err := searcher.replyHeaders(context.Background(), "INBOX:9"); err == nil {
+	if _, err := searcher.replyHeaders(context.Background(), "INBOX:9"); !errors.Is(err, errMailNoOriginal) {
 		t.Fatal("missing message: want an error")
 	}
 	status, _ := user.Status("INBOX", &imap.StatusOptions{NumUnseen: true})

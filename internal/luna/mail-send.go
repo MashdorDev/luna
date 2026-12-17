@@ -12,6 +12,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"mime"
@@ -37,6 +38,9 @@ const (
 	mailDefaultSMTPAddr = "smtp.mail.yahoo.com:465"
 	mailSendTimeout     = 30 * time.Second
 )
+
+// The reply_to_id does not name a message the account has
+var errMailNoOriginal = errors.New("reply_to_id not found")
 
 var gmailAPIBase = "https://gmail.googleapis.com/gmail/v1/users/me"
 
@@ -157,6 +161,10 @@ func (h *mailSendHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("account %q is not connected with mail access", req.Account), http.StatusBadRequest)
 		return
 	}
+	if errors.Is(err, errMailNoOriginal) {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	if err != nil {
 		slog.Error("Mail send failed", "account", req.Account, "to", recipients, "subject", req.Subject, "error", err)
 		http.Error(w, "mail send failed", http.StatusBadGateway)
@@ -199,6 +207,9 @@ func sendGmail(ctx context.Context, token string, req mailSendRequest) (mailSent
 		}
 		request.Header.Set("Authorization", "Bearer "+token)
 		original, err := cockpitFetch(request)
+		if err != nil && strings.HasSuffix(err.Error(), "HTTP 404") {
+			return mailSent{}, errMailNoOriginal
+		}
 		if err != nil {
 			return mailSent{}, fmt.Errorf("reading the original: %w", err)
 		}
@@ -211,7 +222,7 @@ func sendGmail(ctx context.Context, token string, req mailSendRequest) (mailSent
 			case "references":
 				reply.references = value
 			case "subject":
-				reply.subject = value
+				reply.subject, _ = new(mime.WordDecoder).DecodeHeader(value)
 			}
 		}
 	}
@@ -339,15 +350,17 @@ func (s *smtpMailSender) sendMail(ctx context.Context, from string, recipients [
 	if err := data.Close(); err != nil {
 		return err
 	}
-	return client.Quit()
+	// The message is accepted; a dropped goodbye must not make n8n send it again
+	client.Quit()
+	return nil
 }
 
 // replyHeaders reads what a reply needs from a message found by search, by its folder:uid id
 func (s *imapMailSearcher) replyHeaders(ctx context.Context, id string) (mailReplyHeaders, error) {
 	sep := strings.LastIndex(id, ":")
 	uid, err := strconv.ParseUint(id[sep+1:], 10, 32)
-	if sep < 1 || err != nil {
-		return mailReplyHeaders{}, fmt.Errorf("bad message id %q", id)
+	if sep < 1 || err != nil || uid == 0 {
+		return mailReplyHeaders{}, errMailNoOriginal
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -374,7 +387,7 @@ func (s *imapMailSearcher) replyHeaders(ctx context.Context, id string) (mailRep
 		return mailReplyHeaders{}, err
 	}
 	if len(fetched) == 0 {
-		return mailReplyHeaders{}, fmt.Errorf("message %s not found", id)
+		return mailReplyHeaders{}, errMailNoOriginal
 	}
 	raw, err := textproto.NewReader(bufio.NewReader(bytes.NewReader(fetched[0].FindBodySection(section)))).ReadMIMEHeader()
 	if err != nil && raw == nil {

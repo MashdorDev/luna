@@ -150,7 +150,9 @@ func (s *gmailSearcher) search(ctx context.Context, query mailQuery) ([]mailMess
 		request.Header.Set("Authorization", "Bearer "+token)
 		return gmailFetch(request)
 	}
-	// A rate-limited call is tried once more after a pause, outside the account's slots
+	// A rate-limited call is tried once more after a pause, outside the account's slots.
+	// One warning per search, however many of its calls were limited.
+	var warnOnce sync.Once
 	get := func(path string, params url.Values) (gjson.Result, error) {
 		data, err := fetch(path, params)
 		var failure *gmailError
@@ -161,7 +163,9 @@ func (s *gmailSearcher) search(ctx context.Context, query mailQuery) ([]mailMess
 		if wait > mailGmailMaxBackoff {
 			return data, err
 		}
-		slog.Warn("Gmail rate limited, retrying", "account", s.account, "path", strings.SplitN(path, "/", 3)[1], "error", err.Error(), "wait", wait)
+		warnOnce.Do(func() {
+			slog.Warn("Gmail rate limited, retrying", "account", s.account, "path", strings.SplitN(path, "/", 3)[1], "error", err.Error(), "wait", wait)
+		})
 		select {
 		case <-time.After(wait):
 		case <-ctx.Done():

@@ -128,6 +128,8 @@ type calendarFeedState struct {
 	events  []calendarEvent
 	fetched time.Time
 	err     error
+	// Counts fetches started, so a slow older fetch never overwrites a refresh that began after it
+	started int
 	// Calendar API access token and when it stops working
 	token        string
 	tokenExpires time.Time
@@ -322,6 +324,26 @@ func (hub *calendarHub) Version() int64 {
 }
 
 func (hub *calendarHub) tick(now time.Time) {
+	hub.fetch(now, false)
+}
+
+// Refresh fetches every feed but the holiday ones now, so an event the assistant just wrote
+// shows up without waiting for the next cycle
+func (hub *calendarHub) Refresh(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() {
+		hub.fetch(time.Now(), true)
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (hub *calendarHub) fetch(now time.Time, force bool) {
 	var wg sync.WaitGroup
 	feeds := hub.feedList()
 	for i := range feeds {
@@ -329,11 +351,13 @@ func (hub *calendarHub) tick(now time.Time) {
 			continue
 		}
 		hub.mu.Lock()
-		due := now.Sub(hub.states[i].fetched) >= time.Duration(feeds[i].Every)
+		due := now.Sub(hub.states[i].fetched) >= time.Duration(feeds[i].Every) || force && !feeds[i].Holidays
 		if due {
 			// Set before fetching so a slow feed is not started twice
 			hub.states[i].fetched = now
+			hub.states[i].started++
 		}
+		started := hub.states[i].started
 		hub.mu.Unlock()
 		if !due {
 			continue
@@ -347,7 +371,7 @@ func (hub *calendarHub) tick(now time.Time) {
 			}
 			hub.mu.Lock()
 			defer hub.mu.Unlock()
-			if hub.feeds[i].removed {
+			if hub.feeds[i].removed || hub.states[i].started != started {
 				return
 			}
 			hub.states[i].err = err

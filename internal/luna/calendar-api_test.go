@@ -3,7 +3,9 @@ package luna
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -125,5 +127,119 @@ func TestCalendarAPIRefusals(t *testing.T) {
 		if w := googleRequest(handler, "GET", c.target, c.auth, ""); w.Code != c.want {
 			t.Errorf("%s with %q: status %d, want %d", c.target, c.auth, w.Code, c.want)
 		}
+	}
+}
+
+func TestCalendarRefreshFetchesBeforeTheCycle(t *testing.T) {
+	var title atomic.Value
+	title.Store("Weekly")
+	var holidayHits atomic.Int32
+	feed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"events":[{"name":"` + title.Load().(string) + `","start":"2026-12-18T18:00:00+00:00","end":"2026-12-18T19:00:00+00:00"}]}`))
+	}))
+	defer feed.Close()
+	holidays := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		holidayHits.Add(1)
+		w.Write([]byte(`{"events":[]}`))
+	}))
+	defer holidays.Close()
+	hub, err := newCalendarHub(calendarConfig{Timezone: "America/Vancouver", Feeds: []calendarFeed{
+		{Name: "Work", URL: feed.URL}, {Name: "Holidays", URL: holidays.URL, Holidays: true},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub.tick(time.Now())
+	title.Store("ICBC appointment")
+	handler := newCalendarRefreshHandler("secret", hub, 5*time.Second)
+	for _, auth := range []string{"", "Bearer wrong"} {
+		if w := googleRequest(handler, "POST", "/api/calendar/refresh", auth, ""); w.Code != http.StatusUnauthorized {
+			t.Fatalf("auth %q: status %d", auth, w.Code)
+		}
+	}
+	if events := hub.Events(time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)); events[0].Name != "Weekly" {
+		t.Fatalf("refetched without a valid token: %+v", events)
+	}
+	w := googleRequest(handler, "POST", "/api/calendar/refresh", "Bearer secret", "")
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"errors":[]}` {
+		t.Fatalf("status %d: %s", w.Code, w.Body)
+	}
+	events := hub.Events(time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC))
+	if len(events) != 1 || events[0].Name != "ICBC appointment" {
+		t.Fatalf("refresh did not refetch: %+v", events)
+	}
+	if hits := holidayHits.Load(); hits != 1 {
+		t.Errorf("holiday feed fetched %d times, want only the first tick", hits)
+	}
+}
+
+func TestCalendarRefreshTimesOut(t *testing.T) {
+	release := make(chan struct{})
+	feed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-release
+		w.Write([]byte(`{"events":[]}`))
+	}))
+	defer feed.Close()
+	defer close(release)
+	hub, err := newCalendarHub(calendarConfig{Feeds: []calendarFeed{{Name: "Work", URL: feed.URL}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := googleRequest(newCalendarRefreshHandler("secret", hub, 50*time.Millisecond), "POST", "/api/calendar/refresh", "Bearer secret", "")
+	if w.Code != http.StatusGatewayTimeout {
+		t.Fatalf("status %d: %s", w.Code, w.Body)
+	}
+}
+
+func TestCalendarRefreshReportsFeedErrors(t *testing.T) {
+	feed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer feed.Close()
+	hub, err := newCalendarHub(calendarConfig{Feeds: []calendarFeed{{Name: "Work", URL: feed.URL}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := googleRequest(newCalendarRefreshHandler("secret", hub, 5*time.Second), "POST", "/api/calendar/refresh", "Bearer secret", "")
+	var body struct {
+		Errors []string `json:"errors"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &body) != nil || len(body.Errors) != 1 || !strings.Contains(body.Errors[0], "Work") {
+		t.Fatalf("status %d: %s", w.Code, w.Body)
+	}
+}
+
+func TestCalendarRefreshWinsOverASlowerOlderFetch(t *testing.T) {
+	var calls atomic.Int32
+	release := make(chan struct{})
+	feed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name := "New"
+		if calls.Add(1) == 1 {
+			<-release
+			name = "Old"
+		}
+		w.Write([]byte(`{"events":[{"name":"` + name + `","start":"2026-12-18T18:00:00+00:00","end":"2026-12-18T19:00:00+00:00"}]}`))
+	}))
+	defer feed.Close()
+	hub, err := newCalendarHub(calendarConfig{Feeds: []calendarFeed{{Name: "Work", URL: feed.URL}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticked := make(chan struct{})
+	go func() {
+		hub.tick(time.Now())
+		close(ticked)
+	}()
+	for calls.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	if err := hub.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	<-ticked
+	events := hub.Events(time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC))
+	if len(events) != 1 || events[0].Name != "New" {
+		t.Fatalf("the older fetch overwrote the refresh: %+v", events)
 	}
 }

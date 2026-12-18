@@ -2,6 +2,7 @@ package luna
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -51,6 +52,37 @@ func newCalendarAPIHandlerFromEnv(hub *calendarHub) http.Handler {
 		return nil
 	}
 	return newCalendarAPIHandler(token, hub)
+}
+
+func newCalendarRefreshHandlerFromEnv(hub *calendarHub) http.Handler {
+	token := os.Getenv("LUNA_MAIL_API_TOKEN")
+	if token == "" || hub == nil {
+		return nil
+	}
+	return newCalendarRefreshHandler(token, hub, calendarRefreshTimeout)
+}
+
+const calendarRefreshTimeout = 20 * time.Second
+
+// POST refetches the calendars now and answers once they are in, with any feed errors
+func newCalendarRefreshHandler(token string, hub *calendarHub, timeout time.Duration) http.Handler {
+	return mailAuth(token, func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
+		defer cancel()
+		if err := hub.Refresh(ctx); err != nil {
+			http.Error(w, "calendar refresh timed out", http.StatusGatewayTimeout)
+			return
+		}
+		errs := hub.Errors()
+		if errs == nil {
+			errs = []string{}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		json.NewEncoder(w).Encode(struct {
+			Errors []string `json:"errors"`
+		}{errs})
+	})
 }
 
 // GET ?from=YYYY-MM-DD&to=YYYY-MM-DD[&zone=Area/City] gives the events of those days, to included

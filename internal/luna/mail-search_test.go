@@ -134,12 +134,27 @@ func TestMailSearchHandler(t *testing.T) {
 	if strings.Join(got.Skipped, ",") != "old@x.org" {
 		t.Errorf("skipped %v", got.Skipped)
 	}
-	if q := gmail.query; q.raw != "Monterrey hotel" || q.limit != 50 || strings.Join(q.words, ",") != "Monterrey,hotel" {
+	if q := gmail.query; q.raw != "Monterrey hotel" || q.limit != 51 || strings.Join(q.words, ",") != "Monterrey,hotel" {
 		t.Errorf("searcher got %+v", q)
 	}
 
-	if _, got := get("/api/mail/search?q=x&limit=2", "Bearer s3cret"); len(got.Results) != 2 || got.Results[1].ID != "INBOX:7" {
-		t.Errorf("limit 2: %+v", got.Results)
+	if _, got := get("/api/mail/search?q=x&limit=2", "Bearer s3cret"); len(got.Results) != 2 || got.Results[1].ID != "INBOX:7" || got.Next != 2 {
+		t.Errorf("limit 2: %+v", got)
+	}
+	// The second page carries on from the first, with no next once it is the last
+	if w, got := get("/api/mail/search?q=x&limit=2&offset=2", "Bearer s3cret"); w.Code != http.StatusOK || len(got.Results) != 1 || got.Results[0].ID != "g1" || got.Next != 0 || gmail.query.limit != 5 {
+		t.Errorf("page 2: %d %+v", w.Code, got)
+	}
+	if w, got := get("/api/mail/search?q=x&offset=9", "Bearer s3cret"); w.Code != http.StatusOK || len(got.Results) != 0 || got.Next != 0 {
+		t.Errorf("past the end: %d %+v", w.Code, got)
+	}
+	if w, _ := get("/api/mail/search?q=x", "Bearer s3cret"); strings.Contains(w.Body.String(), `"next"`) {
+		t.Errorf("one page has a next: %s", w.Body)
+	}
+	for _, offset := range []string{"-1", "x", "151"} {
+		if w, _ := get("/api/mail/search?q=x&limit=50&offset="+offset, "Bearer s3cret"); w.Code != http.StatusBadRequest {
+			t.Errorf("offset %s: got %d", offset, w.Code)
+		}
 	}
 	gmail.query = nil
 	if w, got := get("/api/mail/search?q=x&account=DOR@ymail.com", "Bearer s3cret"); w.Code != http.StatusOK || len(got.Results) != 1 || gmail.query != nil || len(got.Errors) != 0 || len(got.Skipped) != 0 {
@@ -190,20 +205,23 @@ func TestMailSearchSlowAccountTimesOut(t *testing.T) {
 func TestParseMailQuery(t *testing.T) {
 	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
-		q, words string
-		since    time.Time
+		q, words      string
+		since, before time.Time
 	}{
-		{"Monterrey hotel", "Monterrey,hotel", now.Add(-mailSearchWindow)},
-		{"from:sam@x.org newer_than:7d is:unread", "sam@x.org", now.AddDate(0, 0, -7)},
-		{`subject:"flight change" -label:spam OR has:attachment after:2026/12/01`, "flight,change", time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)},
-		{"newer_than:2m after:2026-12-10 10:30", "10:30", time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)},
-		{"to:(ana) newer_than:1y newer_than:bad", "ana", now.AddDate(-1, 0, 0)},
+		{"Monterrey hotel", "Monterrey,hotel", now.Add(-mailSearchWindow), time.Time{}},
+		{"from:sam@x.org newer_than:7d is:unread", "sam@x.org", now.AddDate(0, 0, -7), time.Time{}},
+		{`subject:"flight change" -label:spam OR has:attachment after:2026/12/01`, "flight,change", time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), time.Time{}},
+		{"newer_than:2m after:2026-12-10 10:30", "10:30", time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC), time.Time{}},
+		{"to:(ana) newer_than:1y newer_than:bad", "ana", now.AddDate(-1, 0, 0), time.Time{}},
+		{"after:2026/06/01 before:2026/07/01 receipt", "receipt", time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC)},
+		{"receipt before:2026-07-01 older_than:1y before:bad older_than:3w", "receipt", now.AddDate(-1, 0, 0).Add(-mailSearchWindow), now.AddDate(-1, 0, 0)},
+		{"invoice before:2027/01/01", "invoice", now.Add(-mailSearchWindow), time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)},
 	} {
 		got, ok := parseMailQuery(tc.q, now)
 		if wantAny := strings.Contains(tc.q, " OR "); got.anyWord != wantAny || got.unread != strings.Contains(tc.q, "is:unread") {
 			t.Errorf("%q: anyWord %v unread %v", tc.q, got.anyWord, got.unread)
 		}
-		if !ok || got.raw != tc.q || strings.Join(got.words, ",") != tc.words || !got.since.Equal(tc.since) {
+		if !ok || got.raw != tc.q || strings.Join(got.words, ",") != tc.words || !got.since.Equal(tc.since) || !got.before.Equal(tc.before) {
 			t.Errorf("%q: got %v %+v", tc.q, ok, got)
 		}
 	}
@@ -291,6 +309,13 @@ func TestIMAPMailSearcher(t *testing.T) {
 
 	if got, err := searcher.search(context.Background(), mailQuery{words: []string{"cruise"}, since: since, limit: 10}); err != nil || len(got) != 0 {
 		t.Fatalf("no hits: got %+v, %v", got, err)
+	}
+	// The test mail arrived today, so it is before tomorrow and not before yesterday
+	if got, err := searcher.search(context.Background(), mailQuery{words: []string{"monterrey"}, since: since, before: time.Now().AddDate(0, 0, 2), limit: 10}); err != nil || len(got) != 1 {
+		t.Fatalf("before tomorrow: got %+v, %v", got, err)
+	}
+	if got, err := searcher.search(context.Background(), mailQuery{words: []string{"monterrey"}, since: since, before: time.Now().AddDate(0, 0, -1), limit: 10}); err != nil || len(got) != 0 {
+		t.Fatalf("before yesterday: got %+v, %v", got, err)
 	}
 	if got, err := searcher.search(context.Background(), mailQuery{words: []string{"cruise", "monterrey", "deals"}, anyWord: true, unread: true, since: since, limit: 10}); err != nil || len(got) != 2 {
 		t.Fatalf("any word: got %+v, %v", got, err)

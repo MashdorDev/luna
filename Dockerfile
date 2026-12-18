@@ -6,6 +6,9 @@ RUN CGO_ENABLED=0 go build .
 
 FROM alpine:3.21
 
+# Go prefers /usr/share/zoneinfo over its embedded copy, which still has the old Vancouver rules
+RUN apk add --no-cache tzdata
+
 WORKDIR /app
 COPY --from=builder /app/luna .
 

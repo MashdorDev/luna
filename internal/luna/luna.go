@@ -750,6 +750,9 @@ func (a *application) server() (func() error, func() error) {
 		mux.Handle("POST /api/tasks", handler)
 		mux.Handle("DELETE /api/tasks", handler)
 	}
+	if handler := newServerHealthHandlerFromEnv(); handler != nil {
+		mux.Handle("GET /api/health/server", handler)
+	}
 
 	mux.HandleFunc("GET /calendar-sw.js", func(w http.ResponseWriter, r *http.Request) {
 		script, err := fs.ReadFile(staticFS, "js/calendar-sw.js")

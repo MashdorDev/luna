@@ -108,6 +108,8 @@ type calendarEvent struct {
 	Task   bool
 	// Shown as free, so it does not block the time
 	Transparent bool
+	// The Google accounts the copies were read through, one per calendar when known
+	Accounts []string
 	// When the hub saw this meeting move to a new time. The feeds' own last-modified
 	// stamps change on every RSVP, so they cannot tell a move from an answer.
 	Changed time.Time
@@ -502,6 +504,10 @@ func (hub *calendarHub) fetchFeed(index int) ([]calendarEvent, error) {
 		return nil, err
 	}
 	remind := !feed.Holidays && (feed.Remind == nil || *feed.Remind)
+	var accounts []string
+	if account := cmp.Or(feed.connected, hub.ownerOf(index)); account != "" {
+		accounts = []string{account}
+	}
 	var events []calendarEvent
 	for _, raw := range raws {
 		if strings.EqualFold(raw.status, "CANCELLED") || raw.start.IsZero() {
@@ -513,7 +519,7 @@ func (hub *calendarHub) fetchFeed(index int) ([]calendarEvent, error) {
 		}
 		event := calendarEvent{
 			Name: raw.name, Start: start, End: end, AllDay: raw.allDay,
-			Calendars: []string{feed.Name}, Holiday: feed.Holidays, uid: raw.uid, remind: remind,
+			Calendars: []string{feed.Name}, Accounts: accounts, Holiday: feed.Holidays, uid: raw.uid, remind: remind,
 		}
 		// All-day events come as midnight UTC. Keep the date and let each viewer place it in their own day.
 		if event.AllDay {
@@ -791,6 +797,7 @@ func (hub *calendarHub) Events(from, to time.Time) []calendarEvent {
 		for _, event := range state.events {
 			if event.End.After(from) && event.Start.Before(to) {
 				event.Calendars = slices.Clone(event.Calendars)
+				event.Accounts = slices.Clone(event.Accounts)
 				events = append(events, event)
 			}
 		}
@@ -900,6 +907,11 @@ func mergeCalendarEvents(events []calendarEvent) []calendarEvent {
 					merged[last].Calendars = append(merged[last].Calendars, name)
 				}
 			}
+			for _, account := range event.Accounts {
+				if !slices.Contains(merged[last].Accounts, account) {
+					merged[last].Accounts = append(merged[last].Accounts, account)
+				}
+			}
 			merged[last].remind = merged[last].remind || event.remind
 			merged[last].Holiday = merged[last].Holiday && event.Holiday
 			if merged[last].Link == "" {
@@ -940,22 +952,6 @@ func mergeCalendarEvents(events []calendarEvent) []calendarEvent {
 		merged = append(merged, event)
 	}
 	return merged
-}
-
-// accounts maps each live calendar's name to the Google account it is read through, when known
-func (hub *calendarHub) accounts() map[string]string {
-	hub.mu.Lock()
-	defer hub.mu.Unlock()
-	accounts := map[string]string{}
-	for i, feed := range hub.feeds {
-		if feed.removed {
-			continue
-		}
-		if account := cmp.Or(feed.connected, hub.states[i].owner); account != "" {
-			accounts[feed.Name] = account
-		}
-	}
-	return accounts
 }
 
 func (hub *calendarHub) Errors() []string {

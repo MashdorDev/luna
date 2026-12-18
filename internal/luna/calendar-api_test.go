@@ -14,18 +14,18 @@ func calendarAPITestHub(t *testing.T) *calendarHub {
 	}
 	at := func(day, hour int) time.Time { return time.Date(2026, 12, day, hour, 0, 0, 0, zone) }
 	hub := &calendarHub{zone: zone,
-		feeds: []calendarFeed{{Name: "Dor"}, {Name: "Lost Tribe", connected: "dor@losttribe.example"}, {Name: "Old", removed: true}},
+		feeds: []calendarFeed{{Name: "Dor"}, {Name: "Lost Tribe"}, {Name: "Old", removed: true}},
 		states: []calendarFeedState{
-			{owner: "dor@gmail.example", events: []calendarEvent{
-				{Name: "Standup", Start: at(18, 10), End: at(18, 11), Calendars: []string{"Dor"}, uid: "a1", Response: "accepted",
-					Attendees: []calendarAttendee{{Name: "Ana", Email: "ana@x.example"}, {Email: "bo@x.example"}}},
-				{Name: "GDC deadline", AllDay: true, Start: time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC), End: time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC), Calendars: []string{"Dor"}, uid: "a2"},
-				{Name: "Tomorrow all day", AllDay: true, Start: time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC), End: time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC), Calendars: []string{"Dor"}, uid: "a3"},
-				{Name: "Next week", Start: at(25, 9), End: at(25, 10), Calendars: []string{"Dor"}, uid: "a4"},
+			{events: []calendarEvent{
+				{Name: "Standup", Start: at(18, 10), End: at(18, 11), Calendars: []string{"Dor"}, Accounts: []string{"dor@gmail.example"}, uid: "a1", Response: "accepted",
+					Attendees: []calendarAttendee{{Name: "Ana", Email: "ana@x.example"}, {Email: "dor@gmail.example", Self: true}, {Email: "bo@x.example"}}},
+				{Name: "GDC deadline", AllDay: true, Start: time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC), End: time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC), Calendars: []string{"Dor"}, Accounts: []string{"dor@gmail.example"}, uid: "a2"},
+				{Name: "Tomorrow all day", AllDay: true, Start: time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC), End: time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC), Calendars: []string{"Dor"}, Accounts: []string{"dor@gmail.example"}, uid: "a3"},
+				{Name: "Next week", Start: at(25, 9), End: at(25, 10), Calendars: []string{"Dor"}, Accounts: []string{"dor@gmail.example"}, uid: "a4"},
 			}},
 			{events: []calendarEvent{
-				{Name: "Standup", Start: at(18, 10), End: at(18, 11), Calendars: []string{"Lost Tribe"}, uid: "a1"},
-				{Name: "Sync", Start: at(18, 14), End: at(18, 15), Calendars: []string{"Lost Tribe"}, uid: "b1", Transparent: true, Location: "Room 4"},
+				{Name: "Standup", Start: at(18, 10), End: at(18, 11), Calendars: []string{"Lost Tribe"}, Accounts: []string{"dor@losttribe.example"}, uid: "a1"},
+				{Name: "Sync", Start: at(18, 14), End: at(18, 15), Calendars: []string{"Lost Tribe"}, Accounts: []string{"dor@losttribe.example"}, uid: "b1", Transparent: true, Location: "Room 4"},
 			}},
 			{events: []calendarEvent{{Name: "Gone", Start: at(18, 12), End: at(18, 13), Calendars: []string{"Old"}, uid: "c1"}}},
 		},

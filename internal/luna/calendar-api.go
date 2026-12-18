@@ -73,7 +73,6 @@ func newCalendarAPIHandler(token string, hub *calendarHub) http.Handler {
 			http.Error(w, "to must be from or later, at most 31 days in all", http.StatusBadRequest)
 			return
 		}
-		accounts := hub.accounts()
 		events := []calendarAPIEvent{}
 		var order []time.Time
 		for _, event := range hub.Events(from, end) {
@@ -84,10 +83,13 @@ func newCalendarAPIHandler(token string, hub *calendarHub) http.Handler {
 			}
 			item := calendarAPIEvent{
 				ID: event.uid, Title: event.Name, AllDay: event.AllDay, Location: event.Location,
-				Attendees: []string{}, Calendars: event.Calendars, Accounts: []string{},
+				Attendees: []string{}, Calendars: event.Calendars, Accounts: event.Accounts,
 				Response: event.Response, Declined: event.Response == "declined", Transparent: event.Transparent,
 				Tentative: event.Tentative, Holiday: event.Holiday, Marker: event.Marker, Task: event.Task,
 				Start: event.Start.In(zone).Format(time.RFC3339), End: event.End.In(zone).Format(time.RFC3339),
+			}
+			if item.Accounts == nil {
+				item.Accounts = []string{}
 			}
 			start := event.Start
 			if event.AllDay {
@@ -95,16 +97,15 @@ func newCalendarAPIHandler(token string, hub *calendarHub) http.Handler {
 				// Sorted by their own date's midnight, so they open the day in any zone
 				start = time.Date(start.Year(), start.Month(), start.Day(), 0, 0, 0, 0, zone)
 			}
+			// Guests other than Dor; his own answer is Response
 			for _, attendee := range event.Attendees {
+				if attendee.Self {
+					continue
+				}
 				if attendee.Name != "" {
 					item.Attendees = append(item.Attendees, attendee.Name)
 				} else if attendee.Email != "" {
 					item.Attendees = append(item.Attendees, attendee.Email)
-				}
-			}
-			for _, name := range event.Calendars {
-				if account, ok := accounts[name]; ok && !slices.Contains(item.Accounts, account) {
-					item.Accounts = append(item.Accounts, account)
 				}
 			}
 			events = append(events, item)

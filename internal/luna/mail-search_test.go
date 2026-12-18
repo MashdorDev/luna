@@ -214,7 +214,8 @@ func TestParseMailQuery(t *testing.T) {
 		{"newer_than:2m after:2026-12-10 10:30", "10:30", time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC), time.Time{}},
 		{"to:(ana) newer_than:1y newer_than:bad", "ana", now.AddDate(-1, 0, 0), time.Time{}},
 		{"after:2026/06/01 before:2026/07/01 receipt", "receipt", time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC)},
-		{"receipt before:2026-07-01 older_than:1y before:bad older_than:3w", "receipt", now.Add(-mailSearchWindow), now.AddDate(-1, 0, 0)},
+		{"receipt before:2026-07-01 older_than:1y before:bad older_than:3w", "receipt", now.AddDate(-1, 0, 0).Add(-mailSearchWindow), now.AddDate(-1, 0, 0)},
+		{"invoice before:2027/01/01", "invoice", now.Add(-mailSearchWindow), time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)},
 	} {
 		got, ok := parseMailQuery(tc.q, now)
 		if wantAny := strings.Contains(tc.q, " OR "); got.anyWord != wantAny || got.unread != strings.Contains(tc.q, "is:unread") {

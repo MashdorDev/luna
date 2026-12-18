@@ -354,7 +354,12 @@ func parseMailQuery(raw string, now time.Time) (mailQuery, bool) {
 		}
 	}
 	if query.since.IsZero() {
-		query.since = now.Add(-mailSearchWindow)
+		// The default window ends at before:, so an old before: still finds mail
+		end := now
+		if !query.before.IsZero() && query.before.Before(now) {
+			end = query.before
+		}
+		query.since = end.Add(-mailSearchWindow)
 	}
 	return query, true
 }

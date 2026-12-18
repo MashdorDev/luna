@@ -3,6 +3,7 @@ package luna
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -26,6 +27,11 @@ func calendarAPITestHub(t *testing.T) *calendarHub {
 			{events: []calendarEvent{
 				{Name: "Standup", Start: at(18, 10), End: at(18, 11), Calendars: []string{"Lost Tribe"}, Accounts: []string{"dor@losttribe.example"}, uid: "a1"},
 				{Name: "Sync", Start: at(18, 14), End: at(18, 15), Calendars: []string{"Lost Tribe"}, Accounts: []string{"dor@losttribe.example"}, uid: "b1", Transparent: true, Location: "Room 4"},
+				{Name: "Weekly", Start: at(18, 9), End: at(18, 10), Calendars: []string{"Lost Tribe"}, Accounts: []string{"dor@losttribe.example"}, uid: "b2",
+					Link: "https://meet.google.com/abc-defg-hij", Notes: strings.Repeat("Agenda ", 60),
+					Attendees: []calendarAttendee{{Email: "pete@losttribe.example", Organizer: true}, {Email: "gus@losttribe.example"}}},
+				{Name: "Dor's call", Start: at(18, 16), End: at(18, 17), Calendars: []string{"Lost Tribe"}, Accounts: []string{"dor@losttribe.example"}, uid: "b3",
+					Attendees: []calendarAttendee{{Email: "Dor@LostTribe.example", Organizer: true}, {Name: "Or", Email: "or@losttribe.example"}}},
 			}},
 			{events: []calendarEvent{{Name: "Gone", Start: at(18, 12), End: at(18, 13), Calendars: []string{"Old"}, uid: "c1"}}},
 		},
@@ -54,10 +60,21 @@ func TestCalendarAPIEvents(t *testing.T) {
 	for _, event := range body.Events {
 		titles = append(titles, event.Title)
 	}
-	if len(body.Events) != 3 || titles[0] != "GDC deadline" || titles[1] != "Standup" || titles[2] != "Sync" {
+	if len(body.Events) != 5 || titles[0] != "GDC deadline" || titles[1] != "Weekly" || titles[2] != "Standup" || titles[3] != "Sync" || titles[4] != "Dor's call" {
 		t.Fatalf("events %v", titles)
 	}
-	allDay, standup, sync := body.Events[0], body.Events[1], body.Events[2]
+	allDay, weekly, standup, sync, own := body.Events[0], body.Events[1], body.Events[2], body.Events[3], body.Events[4]
+	if weekly.Link != "https://meet.google.com/abc-defg-hij" || weekly.Organizer != "pete@losttribe.example" || len([]rune(weekly.Description)) != calendarAPIDescriptionMax ||
+		len(weekly.Attendees) != 2 || weekly.Attendees[0] != "pete@losttribe.example" {
+		t.Errorf("weekly %+v", weekly)
+	}
+	// Dor organized it from another of his accounts: no organizer, and not listed as a guest
+	if own.Organizer != "" || len(own.Attendees) != 1 || own.Attendees[0] != "Or" {
+		t.Errorf("own %+v", own)
+	}
+	if standup.Organizer != "" || standup.Link != "" || standup.Description != "" {
+		t.Errorf("standup details %+v", standup)
+	}
 	if !allDay.AllDay || allDay.Start != "2026-12-18" || allDay.End != "2026-12-19" {
 		t.Errorf("all-day %+v", allDay)
 	}
@@ -82,8 +99,8 @@ func TestCalendarAPIZoneMovesTheDay(t *testing.T) {
 		Events []calendarAPIEvent `json:"events"`
 	}
 	json.Unmarshal(w.Body.Bytes(), &body)
-	// The 10:00 and 14:00 Vancouver meetings fall on the next day in Tokyo
-	if w.Code != http.StatusOK || len(body.Events) != 3 || body.Events[0].Title != "Tomorrow all day" || body.Events[1].Title != "Standup" || body.Events[1].Start[:11] != "2026-12-19T" {
+	// The 9:00 to 16:00 Vancouver meetings fall on the next day in Tokyo
+	if w.Code != http.StatusOK || len(body.Events) != 5 || body.Events[0].Title != "Tomorrow all day" || body.Events[2].Title != "Standup" || body.Events[2].Start[:11] != "2026-12-19T" {
 		t.Fatalf("status %d events %+v", w.Code, body.Events)
 	}
 }

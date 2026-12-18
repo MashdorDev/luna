@@ -1,10 +1,12 @@
 package luna
 
 import (
+	"cmp"
 	"encoding/json"
 	"net/http"
 	"os"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -14,15 +16,23 @@ import (
 
 const calendarAPIMaxDays = 31
 
+const calendarAPIDescriptionMax = 300
+
 type calendarAPIEvent struct {
 	ID    string `json:"id"`
 	Title string `json:"title"`
 	// RFC 3339 times, or plain dates for all-day events with an exclusive end
-	Start     string   `json:"start"`
-	End       string   `json:"end"`
-	AllDay    bool     `json:"all_day"`
-	Location  string   `json:"location,omitempty"`
+	Start    string `json:"start"`
+	End      string `json:"end"`
+	AllDay   bool   `json:"all_day"`
+	Location string `json:"location,omitempty"`
+	// The Meet, Zoom or Teams link: Google's conference link, else a link in the location or description
+	Link string `json:"link,omitempty"`
+	// Who set the meeting up, by name or else email; empty when it is one of Dor's own accounts
+	Organizer string   `json:"organizer,omitempty"`
 	Attendees []string `json:"attendees"`
+	// The description as plain text, cut to calendarAPIDescriptionMax characters
+	Description string `json:"description,omitempty"`
 	// Calendar names and the Google accounts they are read through, one per copy of the meeting
 	Calendars   []string `json:"calendars"`
 	Accounts    []string `json:"accounts"`
@@ -82,8 +92,9 @@ func newCalendarAPIHandler(token string, hub *calendarHub) http.Handler {
 				continue
 			}
 			item := calendarAPIEvent{
-				ID: event.uid, Title: event.Name, AllDay: event.AllDay, Location: event.Location,
-				Attendees: []string{}, Calendars: event.Calendars, Accounts: event.Accounts,
+				ID: event.uid, Title: event.Name, AllDay: event.AllDay, Location: event.Location, Link: event.Link,
+				Description: truncateRunes(strings.TrimSpace(event.Notes), calendarAPIDescriptionMax),
+				Attendees:   []string{}, Calendars: event.Calendars, Accounts: event.Accounts,
 				Response: event.Response, Declined: event.Response == "declined", Transparent: event.Transparent,
 				Tentative: event.Tentative, Holiday: event.Holiday, Marker: event.Marker, Task: event.Task,
 				Start: event.Start.In(zone).Format(time.RFC3339), End: event.End.In(zone).Format(time.RFC3339),
@@ -99,7 +110,13 @@ func newCalendarAPIHandler(token string, hub *calendarHub) http.Handler {
 			}
 			// Guests other than Dor; his own answer is Response
 			for _, attendee := range event.Attendees {
-				if attendee.Self {
+				dor := attendee.Self || slices.ContainsFunc(event.Accounts, func(account string) bool {
+					return strings.EqualFold(account, attendee.Email)
+				})
+				if attendee.Organizer && !dor && item.Organizer == "" {
+					item.Organizer = cmp.Or(attendee.Name, attendee.Email)
+				}
+				if attendee.Self || attendee.Organizer && dor {
 					continue
 				}
 				if attendee.Name != "" {

@@ -243,3 +243,41 @@ func TestCalendarRefreshWinsOverASlowerOlderFetch(t *testing.T) {
 		t.Fatalf("the older fetch overwrote the refresh: %+v", events)
 	}
 }
+
+// LUNA-16: a call without zone answers in the configured home zone, not the container's TZ
+func TestCalendarAPIDefaultsToTheConfiguredZone(t *testing.T) {
+	toronto, err := time.LoadLocation("America/Toronto")
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := time.Local
+	time.Local = toronto
+	defer func() { time.Local = local }()
+
+	configured, err := newCalendarHub(calendarConfig{Timezone: "America/Vancouver"})
+	if err != nil || configured.Zone() != "America/Vancouver" {
+		t.Fatalf("configured hub zone %v, %v", configured, err)
+	}
+	if unset, err := newCalendarHub(calendarConfig{}); err != nil || unset.Zone() != "America/Toronto" {
+		t.Fatalf("unset hub zone %v, %v", unset, err)
+	}
+
+	hub := calendarAPITestHub(t)
+	hub.zone = configured.zone
+	w := googleRequest(newCalendarAPIHandler("secret", hub), "GET", "/api/calendar/events?from=2026-12-18&to=2026-12-18", "Bearer secret", "")
+	var body struct {
+		Zone   string             `json:"zone"`
+		Events []calendarAPIEvent `json:"events"`
+	}
+	json.Unmarshal(w.Body.Bytes(), &body)
+	if w.Code != http.StatusOK || body.Zone != "America/Vancouver" || len(body.Events) == 0 {
+		t.Fatalf("status %d body %+v", w.Code, body)
+	}
+	// Vancouver's offset comes from the tz database, which BC's permanent daylight time changes
+	offset := time.Date(2026, 12, 18, 12, 0, 0, 0, configured.zone).Format("-07:00")
+	for _, event := range body.Events {
+		if !event.AllDay && !strings.HasSuffix(event.Start, offset) {
+			t.Errorf("%s starts %s", event.Title, event.Start)
+		}
+	}
+}

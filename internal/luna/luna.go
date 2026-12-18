@@ -738,6 +738,9 @@ func (a *application) server() (func() error, func() error) {
 	if handler := newMailSendHandlerFromEnv(connect); handler != nil {
 		mux.Handle("POST /api/mail/send", handler)
 	}
+	if handler := newCalendarAPIHandlerFromEnv(a.calendar); handler != nil {
+		mux.Handle("GET /api/calendar/events", handler)
+	}
 	if handler := newGoogleAssistantHandlerFromEnv(connect); handler != nil {
 		mux.Handle("GET /api/contacts/search", handler)
 		mux.Handle("GET /api/tasks", handler)

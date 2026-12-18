@@ -1,6 +1,7 @@
 package luna
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -105,6 +106,8 @@ type calendarEvent struct {
 	// Where Dor works that day, or that Dor is away: a label on the day, not a meeting
 	Marker string
 	Task   bool
+	// Shown as free, so it does not block the time
+	Transparent bool
 	// When the hub saw this meeting move to a new time. The feeds' own last-modified
 	// stamps change on every RSVP, so they cannot tell a move from an answer.
 	Changed time.Time
@@ -452,6 +455,8 @@ type calendarRaw struct {
 	reminders                                []int
 	marker                                   string
 	task                                     bool
+	// Marked "show as free" in Google
+	transparent bool
 }
 
 // A file attached to the invite, usually a Google Doc for the meeting
@@ -524,7 +529,7 @@ func (hub *calendarHub) fetchFeed(index int) ([]calendarEvent, error) {
 		event.Link = raw.link
 		event.Attendees, event.Response, event.Open = raw.attendees, raw.response, raw.open
 		event.Files, event.Dial, event.Recurring, event.Reminders = raw.files, raw.dial, raw.recurring, raw.reminders
-		event.Marker, event.Task = raw.marker, raw.task
+		event.Marker, event.Task, event.Transparent = raw.marker, raw.task, raw.transparent
 		if event.Marker != "" {
 			event.remind = false
 		}
@@ -700,6 +705,7 @@ func (hub *calendarHub) fetchGoogle(index int) ([]calendarRaw, error) {
 			name: item.Get("summary").String(), uid: item.Get("id").String(), status: item.Get("status").String(),
 			location: item.Get("location").String(), description: item.Get("description").String(),
 			link: item.Get("hangoutLink").String(), open: item.Get("htmlLink").String(), marker: marker,
+			transparent: item.Get("transparency").String() == "transparent",
 		}
 		account := ""
 		for _, entry := range item.Get("attendees").Array() {
@@ -906,6 +912,7 @@ func mergeCalendarEvents(events []calendarEvent) []calendarEvent {
 				merged[last].Notes = event.Notes
 			}
 			merged[last].Tentative = merged[last].Tentative && event.Tentative
+			merged[last].Transparent = merged[last].Transparent && event.Transparent
 			// The copy that carries Dor's answer wins over one from a shared calendar
 			if len(merged[last].Attendees) == 0 || (merged[last].respondID == "" && event.respondID != "") {
 				merged[last].Attendees, merged[last].Response, merged[last].Open = event.Attendees, event.Response, event.Open
@@ -933,6 +940,22 @@ func mergeCalendarEvents(events []calendarEvent) []calendarEvent {
 		merged = append(merged, event)
 	}
 	return merged
+}
+
+// accounts maps each live calendar's name to the Google account it is read through, when known
+func (hub *calendarHub) accounts() map[string]string {
+	hub.mu.Lock()
+	defer hub.mu.Unlock()
+	accounts := map[string]string{}
+	for i, feed := range hub.feeds {
+		if feed.removed {
+			continue
+		}
+		if account := cmp.Or(feed.connected, hub.states[i].owner); account != "" {
+			accounts[feed.Name] = account
+		}
+	}
+	return accounts
 }
 
 func (hub *calendarHub) Errors() []string {

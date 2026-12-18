@@ -1,0 +1,112 @@
+package luna
+
+import (
+	"encoding/json"
+	"net/http"
+	"testing"
+	"time"
+)
+
+func calendarAPITestHub(t *testing.T) *calendarHub {
+	zone, err := time.LoadLocation("America/Vancouver")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := func(day, hour int) time.Time { return time.Date(2026, 12, day, hour, 0, 0, 0, zone) }
+	hub := &calendarHub{zone: zone,
+		feeds: []calendarFeed{{Name: "Dor"}, {Name: "Lost Tribe", connected: "dor@losttribe.example"}, {Name: "Old", removed: true}},
+		states: []calendarFeedState{
+			{owner: "dor@gmail.example", events: []calendarEvent{
+				{Name: "Standup", Start: at(18, 10), End: at(18, 11), Calendars: []string{"Dor"}, uid: "a1", Response: "accepted",
+					Attendees: []calendarAttendee{{Name: "Ana", Email: "ana@x.example"}, {Email: "bo@x.example"}}},
+				{Name: "GDC deadline", AllDay: true, Start: time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC), End: time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC), Calendars: []string{"Dor"}, uid: "a2"},
+				{Name: "Tomorrow all day", AllDay: true, Start: time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC), End: time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC), Calendars: []string{"Dor"}, uid: "a3"},
+				{Name: "Next week", Start: at(25, 9), End: at(25, 10), Calendars: []string{"Dor"}, uid: "a4"},
+			}},
+			{events: []calendarEvent{
+				{Name: "Standup", Start: at(18, 10), End: at(18, 11), Calendars: []string{"Lost Tribe"}, uid: "a1"},
+				{Name: "Sync", Start: at(18, 14), End: at(18, 15), Calendars: []string{"Lost Tribe"}, uid: "b1", Transparent: true, Location: "Room 4"},
+			}},
+			{events: []calendarEvent{{Name: "Gone", Start: at(18, 12), End: at(18, 13), Calendars: []string{"Old"}, uid: "c1"}}},
+		},
+	}
+	return hub
+}
+
+func TestCalendarAPIEvents(t *testing.T) {
+	hub := calendarAPITestHub(t)
+	handler := newCalendarAPIHandler("secret", hub)
+	w := googleRequest(handler, "GET", "/api/calendar/events?from=2026-12-18&to=2026-12-18", "Bearer secret", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", w.Code, w.Body)
+	}
+	var body struct {
+		Zone   string             `json:"zone"`
+		Events []calendarAPIEvent `json:"events"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Zone != "America/Vancouver" {
+		t.Errorf("zone %q", body.Zone)
+	}
+	var titles []string
+	for _, event := range body.Events {
+		titles = append(titles, event.Title)
+	}
+	if len(body.Events) != 3 || titles[0] != "GDC deadline" || titles[1] != "Standup" || titles[2] != "Sync" {
+		t.Fatalf("events %v", titles)
+	}
+	allDay, standup, sync := body.Events[0], body.Events[1], body.Events[2]
+	if !allDay.AllDay || allDay.Start != "2026-12-18" || allDay.End != "2026-12-19" {
+		t.Errorf("all-day %+v", allDay)
+	}
+	if standup.ID != "a1" || standup.Start != time.Date(2026, 12, 18, 10, 0, 0, 0, hub.zone).Format(time.RFC3339) || standup.Response != "accepted" || standup.Declined {
+		t.Errorf("standup %+v", standup)
+	}
+	if len(standup.Attendees) != 2 || standup.Attendees[0] != "Ana" || standup.Attendees[1] != "bo@x.example" {
+		t.Errorf("attendees %v", standup.Attendees)
+	}
+	if len(standup.Accounts) != 2 || standup.Accounts[0] != "dor@gmail.example" || standup.Accounts[1] != "dor@losttribe.example" {
+		t.Errorf("accounts %v", standup.Accounts)
+	}
+	if !sync.Transparent || sync.Location != "Room 4" || len(sync.Accounts) != 1 || sync.Calendars[0] != "Lost Tribe" {
+		t.Errorf("sync %+v", sync)
+	}
+}
+
+func TestCalendarAPIZoneMovesTheDay(t *testing.T) {
+	handler := newCalendarAPIHandler("secret", calendarAPITestHub(t))
+	w := googleRequest(handler, "GET", "/api/calendar/events?from=2026-12-19&zone=Asia/Tokyo", "Bearer secret", "")
+	var body struct {
+		Events []calendarAPIEvent `json:"events"`
+	}
+	json.Unmarshal(w.Body.Bytes(), &body)
+	// The 10:00 and 14:00 Vancouver meetings fall on the next day in Tokyo
+	if w.Code != http.StatusOK || len(body.Events) != 3 || body.Events[0].Title != "Tomorrow all day" || body.Events[1].Title != "Standup" || body.Events[1].Start[:11] != "2026-12-19T" {
+		t.Fatalf("status %d events %+v", w.Code, body.Events)
+	}
+}
+
+func TestCalendarAPIRefusals(t *testing.T) {
+	handler := newCalendarAPIHandler("secret", calendarAPITestHub(t))
+	cases := []struct {
+		target, auth string
+		want         int
+	}{
+		{"/api/calendar/events?from=2026-12-18", "", http.StatusUnauthorized},
+		{"/api/calendar/events?from=2026-12-18", "Bearer wrong", http.StatusUnauthorized},
+		{"/api/calendar/events?from=2026-13-01", "Bearer secret", http.StatusBadRequest},
+		{"/api/calendar/events", "Bearer secret", http.StatusBadRequest},
+		{"/api/calendar/events?from=2026-12-18&to=tomorrow", "Bearer secret", http.StatusBadRequest},
+		{"/api/calendar/events?from=2026-12-18&to=2026-12-17", "Bearer secret", http.StatusBadRequest},
+		{"/api/calendar/events?from=2026-12-01&to=2027-01-01", "Bearer secret", http.StatusBadRequest},
+		{"/api/calendar/events?from=2026-12-01&to=2026-12-31", "Bearer secret", http.StatusOK},
+		{"/api/calendar/events?from=2026-12-18&zone=Mars/Base", "Bearer secret", http.StatusBadRequest},
+	}
+	for _, c := range cases {
+		if w := googleRequest(handler, "GET", c.target, c.auth, ""); w.Code != c.want {
+			t.Errorf("%s with %q: status %d, want %d", c.target, c.auth, w.Code, c.want)
+		}
+	}
+}

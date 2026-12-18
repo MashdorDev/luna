@@ -208,3 +208,38 @@ func TestCalendarRefreshReportsFeedErrors(t *testing.T) {
 		t.Fatalf("status %d: %s", w.Code, w.Body)
 	}
 }
+
+func TestCalendarRefreshWinsOverASlowerOlderFetch(t *testing.T) {
+	var calls atomic.Int32
+	release := make(chan struct{})
+	feed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name := "New"
+		if calls.Add(1) == 1 {
+			<-release
+			name = "Old"
+		}
+		w.Write([]byte(`{"events":[{"name":"` + name + `","start":"2026-12-18T18:00:00+00:00","end":"2026-12-18T19:00:00+00:00"}]}`))
+	}))
+	defer feed.Close()
+	hub, err := newCalendarHub(calendarConfig{Feeds: []calendarFeed{{Name: "Work", URL: feed.URL}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticked := make(chan struct{})
+	go func() {
+		hub.tick(time.Now())
+		close(ticked)
+	}()
+	for calls.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	if err := hub.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	<-ticked
+	events := hub.Events(time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC))
+	if len(events) != 1 || events[0].Name != "New" {
+		t.Fatalf("the older fetch overwrote the refresh: %+v", events)
+	}
+}

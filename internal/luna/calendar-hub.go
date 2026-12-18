@@ -128,6 +128,8 @@ type calendarFeedState struct {
 	events  []calendarEvent
 	fetched time.Time
 	err     error
+	// Counts fetches started, so a slow older fetch never overwrites a refresh that began after it
+	started int
 	// Calendar API access token and when it stops working
 	token        string
 	tokenExpires time.Time
@@ -353,7 +355,9 @@ func (hub *calendarHub) fetch(now time.Time, force bool) {
 		if due {
 			// Set before fetching so a slow feed is not started twice
 			hub.states[i].fetched = now
+			hub.states[i].started++
 		}
+		started := hub.states[i].started
 		hub.mu.Unlock()
 		if !due {
 			continue
@@ -367,7 +371,7 @@ func (hub *calendarHub) fetch(now time.Time, force bool) {
 			}
 			hub.mu.Lock()
 			defer hub.mu.Unlock()
-			if hub.feeds[i].removed {
+			if hub.feeds[i].removed || hub.states[i].started != started {
 				return
 			}
 			hub.states[i].err = err

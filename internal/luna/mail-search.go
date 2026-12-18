@@ -42,6 +42,8 @@ const (
 	mailSearchWindow    = 2 * 365 * 24 * time.Hour
 	mailSearchTimeout   = 30 * time.Second
 	mailAccountTimeout  = 20 * time.Second
+	// How far offset and limit together reach; each account reads this many hits
+	mailSearchDepth = 200
 )
 
 type mailMessage struct {
@@ -67,7 +69,10 @@ type mailQuery struct {
 	anyWord bool
 	unread  bool
 	since   time.Time
-	limit   int
+	// Zero for no end; IMAP BEFORE, like Gmail's before:, leaves that day out
+	before time.Time
+	// How many of the newest hits each account returns
+	limit int
 }
 
 type mailSearcher interface {
@@ -95,6 +100,8 @@ type mailSearchResponse struct {
 	Results []mailMessage      `json:"results"`
 	Errors  []mailAccountError `json:"errors"`
 	Skipped []string           `json:"skipped"`
+	// The offset of the next page, when there are more results
+	Next int `json:"next,omitempty"`
 }
 
 // Returns nil, and the route stays unmounted, without the API token or any mailbox
@@ -188,7 +195,16 @@ func newMailSearchHandler(token string, list mailSourceList) http.Handler {
 		if err != nil || limit < 1 {
 			limit = 10
 		}
-		query.limit = min(limit, 50)
+		limit = min(limit, 50)
+		offset := 0
+		if raw := r.URL.Query().Get("offset"); raw != "" {
+			if offset, err = strconv.Atoi(raw); err != nil || offset < 0 || offset+limit > mailSearchDepth {
+				http.Error(w, fmt.Sprintf("offset must be 0 to %d less the limit", mailSearchDepth), http.StatusBadRequest)
+				return
+			}
+		}
+		// One hit past the page tells whether another page exists
+		query.limit = offset + limit + 1
 
 		response := mailSearchResponse{Results: []mailMessage{}, Errors: []mailAccountError{}, Skipped: []string{}}
 		sources, skipped, err := list()
@@ -248,7 +264,10 @@ func newMailSearchHandler(token string, list mailSourceList) http.Handler {
 			return
 		}
 		slices.SortStableFunc(response.Results, func(a, b mailMessage) int { return b.Date.Compare(a.Date) })
-		response.Results = response.Results[:min(len(response.Results), query.limit)]
+		if len(response.Results) > offset+limit {
+			response.Next = offset + limit
+		}
+		response.Results = response.Results[min(len(response.Results), offset):min(len(response.Results), offset+limit)]
 
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
@@ -257,7 +276,8 @@ func newMailSearchHandler(token string, list mailSourceList) http.Handler {
 }
 
 // Splits a Gmail query into what IMAP can use: the plain words, from:, to: and
-// subject: values as words, and newer_than: or after: as the SINCE date. Other
+// subject: values as words, newer_than: or after: as the SINCE date, and older_than: or
+// before: as the BEFORE date. Other
 // operators only reach Gmail, apart from is:unread. With OR anywhere, IMAP matches any word.
 func parseMailQuery(raw string, now time.Time) (mailQuery, bool) {
 	fields := strings.Fields(raw)
@@ -273,6 +293,11 @@ func parseMailQuery(raw string, now time.Time) (mailQuery, bool) {
 	setSince := func(t time.Time) {
 		if t.After(query.since) {
 			query.since = t
+		}
+	}
+	setBefore := func(t time.Time) {
+		if query.before.IsZero() || t.Before(query.before) {
+			query.before = t
 		}
 	}
 	for _, field := range fields {
@@ -293,24 +318,38 @@ func parseMailQuery(raw string, now time.Time) (mailQuery, bool) {
 			addWords(value)
 		case "is":
 			query.unread = query.unread || strings.EqualFold(value, "unread")
-		case "newer_than":
+		case "newer_than", "older_than":
 			value = strings.Trim(value, `"()`)
 			n, err := strconv.Atoi(value[:max(0, len(value)-1)])
 			if err != nil || n < 0 {
 				continue
 			}
+			var t time.Time
 			switch value[len(value)-1] {
 			case 'd':
-				setSince(now.AddDate(0, 0, -n))
+				t = now.AddDate(0, 0, -n)
 			case 'm':
-				setSince(now.AddDate(0, -n, 0))
+				t = now.AddDate(0, -n, 0)
 			case 'y':
-				setSince(now.AddDate(-n, 0, 0))
+				t = now.AddDate(-n, 0, 0)
+			default:
+				continue
 			}
-		case "after":
-			value = strings.ReplaceAll(strings.Trim(value, `"()`), "-", "/")
-			if t, err := time.ParseInLocation("2006/1/2", value, now.Location()); err == nil {
+			if key == "newer_than" {
 				setSince(t)
+			} else {
+				setBefore(t)
+			}
+		case "after", "before":
+			value = strings.ReplaceAll(strings.Trim(value, `"()`), "-", "/")
+			t, err := time.ParseInLocation("2006/1/2", value, now.Location())
+			if err != nil {
+				continue
+			}
+			if key == "after" {
+				setSince(t)
+			} else {
+				setBefore(t)
 			}
 		}
 	}
@@ -415,7 +454,7 @@ func (s *imapMailSearcher) search(ctx context.Context, query mailQuery) ([]mailM
 		}
 	}
 
-	criteria := &imap.SearchCriteria{Since: query.since, Text: query.words}
+	criteria := &imap.SearchCriteria{Since: query.since, Before: query.before, Text: query.words}
 	if query.anyWord && len(query.words) > 1 {
 		criteria.Text = nil
 		anyOf := imap.SearchCriteria{Text: query.words[:1]}

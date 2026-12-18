@@ -1,6 +1,7 @@
 package luna
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -105,6 +106,10 @@ type calendarEvent struct {
 	// Where Dor works that day, or that Dor is away: a label on the day, not a meeting
 	Marker string
 	Task   bool
+	// Shown as free, so it does not block the time
+	Transparent bool
+	// The Google accounts the copies were read through, one per calendar when known
+	Accounts []string
 	// When the hub saw this meeting move to a new time. The feeds' own last-modified
 	// stamps change on every RSVP, so they cannot tell a move from an answer.
 	Changed time.Time
@@ -452,6 +457,8 @@ type calendarRaw struct {
 	reminders                                []int
 	marker                                   string
 	task                                     bool
+	// Marked "show as free" in Google
+	transparent bool
 }
 
 // A file attached to the invite, usually a Google Doc for the meeting
@@ -497,6 +504,10 @@ func (hub *calendarHub) fetchFeed(index int) ([]calendarEvent, error) {
 		return nil, err
 	}
 	remind := !feed.Holidays && (feed.Remind == nil || *feed.Remind)
+	var accounts []string
+	if account := cmp.Or(feed.connected, hub.ownerOf(index)); account != "" {
+		accounts = []string{account}
+	}
 	var events []calendarEvent
 	for _, raw := range raws {
 		if strings.EqualFold(raw.status, "CANCELLED") || raw.start.IsZero() {
@@ -508,7 +519,7 @@ func (hub *calendarHub) fetchFeed(index int) ([]calendarEvent, error) {
 		}
 		event := calendarEvent{
 			Name: raw.name, Start: start, End: end, AllDay: raw.allDay,
-			Calendars: []string{feed.Name}, Holiday: feed.Holidays, uid: raw.uid, remind: remind,
+			Calendars: []string{feed.Name}, Accounts: accounts, Holiday: feed.Holidays, uid: raw.uid, remind: remind,
 		}
 		// All-day events come as midnight UTC. Keep the date and let each viewer place it in their own day.
 		if event.AllDay {
@@ -524,7 +535,7 @@ func (hub *calendarHub) fetchFeed(index int) ([]calendarEvent, error) {
 		event.Link = raw.link
 		event.Attendees, event.Response, event.Open = raw.attendees, raw.response, raw.open
 		event.Files, event.Dial, event.Recurring, event.Reminders = raw.files, raw.dial, raw.recurring, raw.reminders
-		event.Marker, event.Task = raw.marker, raw.task
+		event.Marker, event.Task, event.Transparent = raw.marker, raw.task, raw.transparent
 		if event.Marker != "" {
 			event.remind = false
 		}
@@ -700,6 +711,7 @@ func (hub *calendarHub) fetchGoogle(index int) ([]calendarRaw, error) {
 			name: item.Get("summary").String(), uid: item.Get("id").String(), status: item.Get("status").String(),
 			location: item.Get("location").String(), description: item.Get("description").String(),
 			link: item.Get("hangoutLink").String(), open: item.Get("htmlLink").String(), marker: marker,
+			transparent: item.Get("transparency").String() == "transparent",
 		}
 		account := ""
 		for _, entry := range item.Get("attendees").Array() {
@@ -785,6 +797,7 @@ func (hub *calendarHub) Events(from, to time.Time) []calendarEvent {
 		for _, event := range state.events {
 			if event.End.After(from) && event.Start.Before(to) {
 				event.Calendars = slices.Clone(event.Calendars)
+				event.Accounts = slices.Clone(event.Accounts)
 				events = append(events, event)
 			}
 		}
@@ -894,6 +907,11 @@ func mergeCalendarEvents(events []calendarEvent) []calendarEvent {
 					merged[last].Calendars = append(merged[last].Calendars, name)
 				}
 			}
+			for _, account := range event.Accounts {
+				if !slices.Contains(merged[last].Accounts, account) {
+					merged[last].Accounts = append(merged[last].Accounts, account)
+				}
+			}
 			merged[last].remind = merged[last].remind || event.remind
 			merged[last].Holiday = merged[last].Holiday && event.Holiday
 			if merged[last].Link == "" {
@@ -906,6 +924,7 @@ func mergeCalendarEvents(events []calendarEvent) []calendarEvent {
 				merged[last].Notes = event.Notes
 			}
 			merged[last].Tentative = merged[last].Tentative && event.Tentative
+			merged[last].Transparent = merged[last].Transparent && event.Transparent
 			// The copy that carries Dor's answer wins over one from a shared calendar
 			if len(merged[last].Attendees) == 0 || (merged[last].respondID == "" && event.respondID != "") {
 				merged[last].Attendees, merged[last].Response, merged[last].Open = event.Attendees, event.Response, event.Open

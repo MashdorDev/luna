@@ -28,15 +28,15 @@ func TestCalendarFeedURLWidensTheWindow(t *testing.T) {
 func TestMergeCalendarEventsJoinsInvitedAccounts(t *testing.T) {
 	at := time.Date(2026, 11, 5, 15, 0, 0, 0, time.UTC)
 	merged := mergeCalendarEvents([]calendarEvent{
-		{Name: "Standup", Start: at, Calendars: []string{"Work"}},
+		{Name: "Standup", Start: at, Calendars: []string{"Work"}, Accounts: []string{"a@x.example"}, Transparent: true},
 		{Name: "Lunch", Start: at.Add(-time.Hour), Calendars: []string{"Family"}},
-		{Name: "standup", Start: at, Calendars: []string{"Personal"}, remind: true, Link: "https://meet.google.com/x"},
+		{Name: "standup", Start: at, Calendars: []string{"Personal"}, Accounts: []string{"b@x.example"}, remind: true, Link: "https://meet.google.com/x"},
 	})
 	if len(merged) != 2 || merged[0].Name != "Lunch" {
 		t.Fatalf("got %+v", merged)
 	}
 	standup := merged[1]
-	if strings.Join(standup.Calendars, ",") != "Work,Personal" || !standup.remind || standup.Link == "" {
+	if strings.Join(standup.Calendars, ",") != "Work,Personal" || strings.Join(standup.Accounts, ",") != "a@x.example,b@x.example" || standup.Transparent || !standup.remind || standup.Link == "" {
 		t.Fatalf("got %+v", standup)
 	}
 }
@@ -189,6 +189,9 @@ func TestCalendarHubReadsGoogleCalendarAPI(t *testing.T) {
 		standup := events[0]
 		if len(standup.Attendees) != 2 || standup.Response != "tentative" || standup.Attendees[1].Comment != "may be late" || !standup.Attendees[0].Organizer {
 			t.Fatalf("guests: %+v, answer %q", standup.Attendees, standup.Response)
+		}
+		if len(standup.Accounts) != 1 || standup.Accounts[0] != "dor@losttribe.org" {
+			t.Fatalf("accounts %v", standup.Accounts)
 		}
 		if standup.Open != "https://www.google.com/calendar/event?eid=abc&authuser=dor%40losttribe.org" || !standup.Recurring {
 			t.Fatalf("open %q recurring %v", standup.Open, standup.Recurring)

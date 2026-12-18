@@ -322,6 +322,26 @@ func (hub *calendarHub) Version() int64 {
 }
 
 func (hub *calendarHub) tick(now time.Time) {
+	hub.fetch(now, false)
+}
+
+// Refresh fetches every feed but the holiday ones now, so an event the assistant just wrote
+// shows up without waiting for the next cycle
+func (hub *calendarHub) Refresh(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() {
+		hub.fetch(time.Now(), true)
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (hub *calendarHub) fetch(now time.Time, force bool) {
 	var wg sync.WaitGroup
 	feeds := hub.feedList()
 	for i := range feeds {
@@ -329,7 +349,7 @@ func (hub *calendarHub) tick(now time.Time) {
 			continue
 		}
 		hub.mu.Lock()
-		due := now.Sub(hub.states[i].fetched) >= time.Duration(feeds[i].Every)
+		due := now.Sub(hub.states[i].fetched) >= time.Duration(feeds[i].Every) || force && !feeds[i].Holidays
 		if due {
 			// Set before fetching so a slow feed is not started twice
 			hub.states[i].fetched = now

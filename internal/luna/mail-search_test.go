@@ -25,6 +25,7 @@ type fakeMailSearcher struct {
 	err      error
 	query    *mailQuery
 	block    bool
+	files    map[string][]byte
 }
 
 func (f *fakeMailSearcher) search(ctx context.Context, query mailQuery) ([]mailMessage, error) {
@@ -46,6 +47,23 @@ func (f *fakeMailSearcher) message(ctx context.Context, id string) (mailMessage,
 		}
 	}
 	return mailMessage{}, errMailNotFound
+}
+
+// Serves the attachments listed on its messages, with bytes from files by "id/attachment"
+func (f *fakeMailSearcher) attachment(ctx context.Context, id, attachmentID string) (mailAttachment, []byte, error) {
+	message, err := f.message(ctx, id)
+	if err != nil {
+		return mailAttachment{}, nil, err
+	}
+	for _, attachment := range message.attachments {
+		if attachment.ID == attachmentID {
+			if attachment.Size > mailAttachmentCap {
+				return mailAttachment{}, nil, errMailAttachmentTooLarge
+			}
+			return attachment, f.files[id+"/"+attachmentID], nil
+		}
+	}
+	return mailAttachment{}, nil, errMailNotFound
 }
 
 func TestMailMessageHandler(t *testing.T) {

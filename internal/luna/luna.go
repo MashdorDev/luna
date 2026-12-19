@@ -733,6 +733,7 @@ func (a *application) server() (func() error, func() error) {
 	if handler := newMailSearchHandlerFromEnv(connect); handler != nil {
 		mux.Handle("GET /api/mail/search", handler)
 		mux.Handle("GET /api/mail/message", handler)
+		mux.Handle("GET /api/mail/attachment", handler)
 		mux.Handle("POST /api/mail/read", handler)
 	}
 	if handler := newMailSendHandlerFromEnv(connect); handler != nil {

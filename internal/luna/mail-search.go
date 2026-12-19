@@ -59,6 +59,8 @@ type mailMessage struct {
 	BodyText string    `json:"body_text"`
 	// Gmail only: the newest message in the thread was sent from this account
 	DorRepliedLast *bool `json:"dor_replied_last,omitempty"`
+	// Only GET /api/mail/message shows these, so search results keep their shape
+	attachments []mailAttachment
 }
 
 // A search as Sol sends it: the Gmail query, plus what IMAP can use of it
@@ -79,6 +81,8 @@ type mailSearcher interface {
 	search(ctx context.Context, query mailQuery) ([]mailMessage, error)
 	// One message by the id search gave it, or errMailNotFound
 	message(ctx context.Context, id string) (mailMessage, error)
+	// One attachment's bytes, read only, or errMailNotFound or errMailAttachmentTooLarge
+	attachment(ctx context.Context, id, attachmentID string) (mailAttachment, []byte, error)
 }
 
 var errMailNotFound = errors.New("no such message")
@@ -128,6 +132,7 @@ func newMailSearchHandlerFromEnv(connect *calendarConnect) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /api/mail/search", newMailSearchHandler(token, list))
 	mux.Handle("GET /api/mail/message", newMailMessageHandler(token, list))
+	mux.Handle("GET /api/mail/attachment", newMailAttachmentHandler(token, list))
 	mux.Handle("POST /api/mail/read", newMailReadHandler(token, list))
 	return mux
 }
@@ -145,7 +150,7 @@ func mailAuth(token string, next http.HandlerFunc) http.Handler {
 	})
 }
 
-// GET ?account=&id= gives one message, with the fields of a search result
+// GET ?account=&id= gives one message, with the fields of a search result and its attachments
 func newMailMessageHandler(token string, list mailSourceList) http.Handler {
 	return mailAuth(token, func(w http.ResponseWriter, r *http.Request) {
 		account, id := r.URL.Query().Get("account"), r.URL.Query().Get("id")
@@ -180,7 +185,14 @@ func newMailMessageHandler(token string, list mailSourceList) http.Handler {
 		message.Account = source.account
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		json.NewEncoder(w).Encode(message)
+		attachments := message.attachments
+		if attachments == nil {
+			attachments = []mailAttachment{}
+		}
+		json.NewEncoder(w).Encode(struct {
+			mailMessage
+			Attachments []mailAttachment `json:"attachments"`
+		}{message, attachments})
 	})
 }
 
@@ -427,7 +439,7 @@ func (s *imapMailSearcher) message(ctx context.Context, id string) (mailMessage,
 		return mailMessage{}, fmt.Errorf("examining %s: %w", folder, err)
 	}
 	section := &imap.FetchItemBodySection{Peek: true, Partial: &imap.SectionPartial{Size: mailFetchCap}}
-	messages, err := fetchMailFolder(client, folder, []imap.UID{imap.UID(uid)}, section)
+	messages, err := fetchMailFolder(client, folder, []imap.UID{imap.UID(uid)}, section, true)
 	if err != nil {
 		return mailMessage{}, err
 	}
@@ -518,14 +530,18 @@ func searchMailFolder(client *imapclient.Client, folder string, criteria *imap.S
 	// UIDs grow with arrival, so the highest ones are the newest
 	slices.Sort(uids)
 	uids = uids[max(0, len(uids)-limit):]
-	return fetchMailFolder(client, folder, uids, section)
+	return fetchMailFolder(client, folder, uids, section, false)
 }
 
-// Fetches the given uids from the folder already examined
-func fetchMailFolder(client *imapclient.Client, folder string, uids []imap.UID, section *imap.FetchItemBodySection) ([]mailMessage, error) {
-	fetched, err := client.Fetch(imap.UIDSetNum(uids...), &imap.FetchOptions{
+// Fetches the given uids from the folder already examined, with their attachments if asked
+func fetchMailFolder(client *imapclient.Client, folder string, uids []imap.UID, section *imap.FetchItemBodySection, attachments bool) ([]mailMessage, error) {
+	options := &imap.FetchOptions{
 		UID: true, Envelope: true, Flags: true, InternalDate: true, BodySection: []*imap.FetchItemBodySection{section},
-	}).Collect()
+	}
+	if attachments {
+		options.BodyStructure = &imap.FetchItemBodyStructure{Extended: true}
+	}
+	fetched, err := client.Fetch(imap.UIDSetNum(uids...), options).Collect()
 	if err != nil {
 		return nil, fmt.Errorf("fetching from %s: %w", folder, err)
 	}
@@ -555,6 +571,7 @@ func mailMessageFrom(folder string, msg *imapclient.FetchMessageBuffer, raw []by
 	}
 	out.BodyText = truncateRunes(mailBodyText(raw), mailBodyCap)
 	out.Snippet = truncateRunes(out.BodyText, mailSnippetCap)
+	out.attachments = imapAttachments(msg.BodyStructure)
 	return out
 }
 

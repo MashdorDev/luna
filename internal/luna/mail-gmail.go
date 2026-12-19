@@ -153,7 +153,8 @@ func gmailFetch(request *http.Request) (gjson.Result, error) {
 		return gjson.Result{}, err
 	}
 	defer response.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<24))
+	// Room for a 25 MB attachment, which comes base64 in JSON
+	body, err := io.ReadAll(io.LimitReader(response.Body, 40<<20))
 	if err != nil {
 		return gjson.Result{}, err
 	}
@@ -421,8 +422,9 @@ func gmailMessage(data gjson.Result) mailMessage {
 		ID: data.Get("id").String(), ThreadID: data.Get("threadId").String(),
 		Date: time.UnixMilli(data.Get("internalDate").Int()).UTC(),
 		From: headers["from"], To: headers["to"], Subject: headers["subject"], Unread: unread,
-		Snippet:  html.UnescapeString(data.Get("snippet").String()),
-		BodyText: truncateRunes(gmailBodyText(data.Get("payload")), mailBodyCap),
+		Snippet:     html.UnescapeString(data.Get("snippet").String()),
+		BodyText:    truncateRunes(gmailBodyText(data.Get("payload")), mailBodyCap),
+		attachments: gmailAttachments(data.Get("payload")),
 	}
 }
 

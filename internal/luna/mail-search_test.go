@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -291,10 +292,16 @@ func TestIMAPMailSearcher(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	appendAt := func(folder string, at time.Time, raw string) {
+		if _, err := user.Append(folder, bytes.NewReader([]byte(raw)), &imap.AppendOptions{Time: at}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	appendMail("INBOX", testOtherMail)
 	appendMail("Archive", testHotelMail)
 	mem := imapmemserver.New()
 	var brokenFolders atomic.Pointer[[]string]
+	var sessions sessionCount
 	mem.AddUser(user)
 
 	tlsServer := httptest.NewUnstartedServer(nil)
@@ -306,7 +313,8 @@ func TestIMAPMailSearcher(t *testing.T) {
 	}
 	server := imapserver.New(&imapserver.Options{
 		NewSession: func(*imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {
-			return &flakySession{Session: mem.NewSession(), broken: &brokenFolders}, nil, nil
+			sessions.open()
+			return &flakySession{Session: mem.NewSession(), broken: &brokenFolders, sessions: &sessions}, nil, nil
 		},
 		Caps:         imap.CapSet{imap.CapIMAP4rev1: {}},
 		InsecureAuth: true,
@@ -373,12 +381,102 @@ func TestIMAPMailSearcher(t *testing.T) {
 			t.Errorf("%s: a message was marked read (%v)", folder, err)
 		}
 	}
+
+	// More hits than one batch: bodies come over several sessions, only for the hits kept
+	// after the merge, each on its own message, newest first across both folders
+	base := time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
+	for i := range 20 {
+		folder := "INBOX"
+		if i%3 == 0 {
+			folder = "Archive"
+		}
+		appendAt(folder, base.Add(time.Duration(i)*time.Hour), fmt.Sprintf("From: billing@shop.example\r\nSubject: Invoice %d\r\nDate: %s\r\n\r\nInvoice number %d is paid.\r\n",
+			i, base.Add(time.Duration(i)*time.Hour).Format(time.RFC1123Z), i))
+	}
+	checkInvoices := func(name string) {
+		t.Helper()
+		got, err := searcher.search(context.Background(), mailQuery{words: []string{"invoice"}, since: since, limit: 15})
+		if err != nil || len(got) != 15 {
+			t.Fatalf("%s: got %d hits, %v", name, len(got), err)
+		}
+		for i, msg := range got {
+			n := 19 - i
+			if msg.Subject != fmt.Sprintf("Invoice %d", n) || msg.BodyText != fmt.Sprintf("Invoice number %d is paid.", n) || msg.Snippet != msg.BodyText {
+				t.Fatalf("%s: hit %d is %+v", name, i, msg)
+			}
+		}
+	}
+	sessions.peak.Store(0)
+	checkInvoices("many hits")
+	// Sessions of the last search may still be closing, so only the floor is exact
+	if peak := sessions.peak.Load(); peak < 2 {
+		t.Errorf("bodies read over %d sessions, want several", peak)
+	}
+	// Extra sessions that cannot log in leave the whole read to the first
+	sessions.logins.Store(1)
+	sessions.limited.Store(true)
+	checkInvoices("no extra sessions")
+	sessions.limited.Store(false)
+
+	// A failed body fetch leaves that batch without bodies and keeps the hits; with every
+	// fetch failing the search fails
+	sessions.failBodies.Store(1)
+	got, err = searcher.search(context.Background(), mailQuery{words: []string{"invoice"}, since: since, limit: 15})
+	empty := 0
+	for _, msg := range got {
+		if msg.BodyText == "" {
+			empty++
+		}
+	}
+	if err != nil || len(got) != 15 || empty == 0 || empty > mailFetchBatch {
+		t.Fatalf("one fetch failed: %d hits, %d without body, %v", len(got), empty, err)
+	}
+	sessions.failBodies.Store(1000)
+	if _, err := searcher.search(context.Background(), mailQuery{words: []string{"invoice"}, since: since, limit: 15}); err == nil {
+		t.Fatal("every fetch failed: want an error")
+	}
+	sessions.failBodies.Store(0)
+}
+
+// Counts the test server's open sessions; when limited, logins is how many more
+// logins it accepts
+type sessionCount struct {
+	active, peak, logins atomic.Int32
+	limited              atomic.Bool
+	// How many more body fetches fail
+	failBodies atomic.Int32
+}
+
+func (c *sessionCount) open() {
+	n := c.active.Add(1)
+	for peak := c.peak.Load(); n > peak && !c.peak.CompareAndSwap(peak, n); peak = c.peak.Load() {
+	}
 }
 
 // Fails EXAMINE on the folders listed in broken, to test a folder that cannot be opened
 type flakySession struct {
 	imapserver.Session
-	broken *atomic.Pointer[[]string]
+	broken   *atomic.Pointer[[]string]
+	sessions *sessionCount
+}
+
+func (s *flakySession) Login(username, password string) error {
+	if s.sessions.limited.Load() && s.sessions.logins.Add(-1) < 0 {
+		return &imap.Error{Type: imap.StatusResponseTypeNo, Code: imap.ResponseCodeLimit, Text: "too many sessions"}
+	}
+	return s.Session.Login(username, password)
+}
+
+func (s *flakySession) Fetch(w *imapserver.FetchWriter, numSet imap.NumSet, options *imap.FetchOptions) error {
+	if len(options.BodySection) > 0 && s.sessions.failBodies.Add(-1) >= 0 {
+		return &imap.Error{Type: imap.StatusResponseTypeNo, Text: "fetch failed"}
+	}
+	return s.Session.Fetch(w, numSet, options)
+}
+
+func (s *flakySession) Close() error {
+	s.sessions.active.Add(-1)
+	return s.Session.Close()
 }
 
 func (s *flakySession) Select(name string, options *imap.SelectOptions) (*imap.SelectData, error) {

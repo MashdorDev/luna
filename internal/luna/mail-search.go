@@ -44,6 +44,11 @@ const (
 	mailAccountTimeout  = 20 * time.Second
 	// How far offset and limit together reach; each account reads this many hits
 	mailSearchDepth = 200
+	// Yahoo takes about a quarter second per message body, whatever the partial size, and
+	// serves one session's commands in turn, so a search works over a few sessions: 51
+	// bodies took 12 s on one and about 6 s over 5 (LUNA-19)
+	mailFetchSessions = 5
+	mailFetchBatch    = 4
 )
 
 type mailMessage struct {
@@ -61,6 +66,8 @@ type mailMessage struct {
 	DorRepliedLast *bool `json:"dor_replied_last,omitempty"`
 	// Only GET /api/mail/message shows these, so search results keep their shape
 	attachments []mailAttachment
+	// IMAP search: the body was fetched
+	bodyFetched bool
 }
 
 // A search as Sol sends it: the Gmail query, plus what IMAP can use of it
@@ -386,7 +393,8 @@ type imapMailSearcher struct {
 // own searcher, so the lock is per account rather than per searcher
 var mailIMAPLocks sync.Map // lowercased user -> *sync.Mutex
 
-// Holds the account's one IMAP session until the returned func runs
+// Holds the account's IMAP sessions (one, or up to mailFetchSessions for a search)
+// until the returned func runs
 func (s *imapMailSearcher) lock() (unlock func()) {
 	held, _ := mailIMAPLocks.LoadOrStore(strings.ToLower(s.user), &sync.Mutex{})
 	mu := held.(*sync.Mutex)
@@ -451,13 +459,47 @@ func (s *imapMailSearcher) message(ctx context.Context, id string) (mailMessage,
 
 func (s *imapMailSearcher) search(ctx context.Context, query mailQuery) ([]mailMessage, error) {
 	limit := query.limit
-	// One session at a time, so a retrying caller cannot pile up logins on the app password
+	// One search at a time, so a retrying caller cannot pile up logins on the app password
 	defer s.lock()()
 	client, done, err := s.login(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer done()
+	// The extra sessions log in while the first lists folders; one that cannot log in
+	// leaves its share of the work to the others
+	sessions := []*imapSession{{client: client}}
+	var mu sync.Mutex
+	var opening sync.WaitGroup
+	for range mailFetchSessions - 1 {
+		opening.Add(1)
+		go func() {
+			defer opening.Done()
+			extra, done, err := s.login(ctx)
+			if err != nil {
+				slog.Warn("Mail search runs on fewer IMAP sessions", "error", err)
+				return
+			}
+			mu.Lock()
+			sessions = append(sessions, &imapSession{client: extra, done: done})
+			mu.Unlock()
+		}()
+	}
+	defer func() {
+		opening.Wait()
+		var closing sync.WaitGroup
+		for _, session := range sessions {
+			closing.Add(1)
+			go func() {
+				defer closing.Done()
+				session.client.Logout().Wait()
+				if session.done != nil {
+					session.done()
+				}
+			}()
+		}
+		closing.Wait()
+	}()
 
 	folders := []string{"INBOX"}
 	list, err := client.List("", "*", nil).Collect()
@@ -483,42 +525,149 @@ func (s *imapMailSearcher) search(ctx context.Context, query mailQuery) ([]mailM
 	if query.unread {
 		criteria.NotFlag = []imap.Flag{imap.FlagSeen}
 	}
-	section := &imap.FetchItemBodySection{Peek: true, Partial: &imap.SectionPartial{Size: mailFetchCap}}
+	opening.Wait()
+
+	// Folders are searched side by side, and for envelopes only: Yahoo takes about a
+	// quarter second per message body, so bodies are read only for the hits kept
+	found := make([][]mailMessage, len(folders))
+	failed := make([]error, len(folders))
+	onSessions(sessions, len(folders), func(session *imapSession, i int) error {
+		found[i], failed[i] = searchMailFolder(session, folders[i], criteria, limit)
+		return nil
+	})
 	var messages []mailMessage
-	var failed []error
-	for _, folder := range folders {
-		found, err := searchMailFolder(client, folder, criteria, section, limit)
-		if err != nil {
+	failures := 0
+	for i, folder := range folders {
+		if err := failed[i]; err != nil {
 			// A cancelled or dropped search is not a broken folder: report it
 			if ctx.Err() != nil {
-				client.Logout().Wait()
 				return nil, fmt.Errorf("searching %s: %w", folder, ctx.Err())
 			}
 			// One broken folder should not hide hits from the others
 			slog.Warn("Mail search skipped a folder", "folder", folder, "error", err)
-			failed = append(failed, err)
+			failures++
 			continue
 		}
-		messages = append(messages, found...)
+		messages = append(messages, found[i]...)
 	}
-	if len(failed) == len(folders) {
-		client.Logout().Wait()
+	if failures == len(folders) {
 		return nil, errors.Join(failed...)
 	}
-	client.Logout().Wait()
 
 	slices.SortStableFunc(messages, func(a, b mailMessage) int { return b.Date.Compare(a.Date) })
 	if len(messages) > limit {
 		messages = messages[:limit]
 	}
+	if err := fetchMailBodies(sessions, messages); err != nil {
+		if ctx.Err() != nil || len(messages) > 0 && !slices.ContainsFunc(messages, func(m mailMessage) bool { return m.bodyFetched }) {
+			return nil, errors.Join(ctx.Err(), err)
+		}
+		// A session that broke left its batch without bodies; the hits still count
+		slog.Warn("Mail search left some bodies unread", "error", err)
+	}
 	return messages, nil
 }
 
-func searchMailFolder(client *imapclient.Client, folder string, criteria *imap.SearchCriteria,
-	section *imap.FetchItemBodySection, limit int) ([]mailMessage, error) {
-	if _, err := client.Select(folder, &imap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
-		return nil, fmt.Errorf("examining %s: %w", folder, err)
+// One logged-in IMAP session of a search, and the folder it has open
+type imapSession struct {
+	client   *imapclient.Client
+	done     func()
+	examined string
+}
+
+// Opens folder read-only unless the session already has it open
+func (s *imapSession) examine(folder string) error {
+	if s.examined == folder {
+		return nil
 	}
+	s.examined = ""
+	if _, err := s.client.Select(folder, &imap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
+		return fmt.Errorf("examining %s: %w", folder, err)
+	}
+	s.examined = folder
+	return nil
+}
+
+// Runs jobs 0 to n-1 over the sessions, each session taking the next job when it is
+// free; a session stops at its first error, which is returned with the others
+func onSessions(sessions []*imapSession, n int, job func(session *imapSession, i int) error) error {
+	next := make(chan int, n)
+	for i := range n {
+		next <- i
+	}
+	close(next)
+	errs := make([]error, len(sessions))
+	var wg sync.WaitGroup
+	for k, session := range sessions {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range next {
+				if errs[k] = job(session, i); errs[k] != nil {
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return errors.Join(errs...)
+}
+
+// Fills in the body text of the messages, mailFetchBatch uids to a fetch. A session
+// stops at its first failure and the others take the batches left.
+func fetchMailBodies(sessions []*imapSession, messages []mailMessage) error {
+	type batch struct {
+		folder string
+		uids   []imap.UID
+	}
+	byFolder := map[string][]imap.UID{}
+	var folders []string
+	index := map[string]int{}
+	for i, msg := range messages {
+		folder, uid, _ := parseIMAPMailID(msg.ID)
+		if _, ok := byFolder[folder]; !ok {
+			folders = append(folders, folder)
+		}
+		byFolder[folder] = append(byFolder[folder], imap.UID(uid))
+		index[msg.ID] = i
+	}
+	var batches []batch
+	for _, folder := range folders {
+		for uids := range slices.Chunk(byFolder[folder], mailFetchBatch) {
+			batches = append(batches, batch{folder, uids})
+		}
+	}
+
+	section := &imap.FetchItemBodySection{Peek: true, Partial: &imap.SectionPartial{Size: mailFetchCap}}
+	var mu sync.Mutex
+	return onSessions(sessions, len(batches), func(session *imapSession, i int) error {
+		b := batches[i]
+		if err := session.examine(b.folder); err != nil {
+			return err
+		}
+		fetched, err := session.client.Fetch(imap.UIDSetNum(b.uids...), &imap.FetchOptions{
+			UID: true, BodySection: []*imap.FetchItemBodySection{section},
+		}).Collect()
+		if err != nil {
+			return fmt.Errorf("fetching from %s: %w", b.folder, err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		for _, msg := range fetched {
+			message := &messages[index[b.folder+":"+strconv.FormatUint(uint64(msg.UID), 10)]]
+			message.setBody(msg.FindBodySection(section))
+			message.bodyFetched = true
+		}
+		return nil
+	})
+}
+
+// Searches one folder and fetches the envelopes, without bodies, of its newest limit hits
+func searchMailFolder(session *imapSession, folder string, criteria *imap.SearchCriteria, limit int) ([]mailMessage, error) {
+	if err := session.examine(folder); err != nil {
+		return nil, err
+	}
+	client := session.client
 	found, err := client.UIDSearch(criteria, nil).Wait()
 	if err != nil {
 		return nil, fmt.Errorf("searching %s: %w", folder, err)
@@ -530,13 +679,15 @@ func searchMailFolder(client *imapclient.Client, folder string, criteria *imap.S
 	// UIDs grow with arrival, so the highest ones are the newest
 	slices.Sort(uids)
 	uids = uids[max(0, len(uids)-limit):]
-	return fetchMailFolder(client, folder, uids, section, false)
+	return fetchMailFolder(client, folder, uids, nil, false)
 }
 
-// Fetches the given uids from the folder already examined, with their attachments if asked
+// Fetches the given uids from the folder already examined, with their bodies when
+// section is set and their attachments if asked
 func fetchMailFolder(client *imapclient.Client, folder string, uids []imap.UID, section *imap.FetchItemBodySection, attachments bool) ([]mailMessage, error) {
-	options := &imap.FetchOptions{
-		UID: true, Envelope: true, Flags: true, InternalDate: true, BodySection: []*imap.FetchItemBodySection{section},
+	options := &imap.FetchOptions{UID: true, Envelope: true, Flags: true, InternalDate: true}
+	if section != nil {
+		options.BodySection = []*imap.FetchItemBodySection{section}
 	}
 	if attachments {
 		options.BodyStructure = &imap.FetchItemBodyStructure{Extended: true}
@@ -547,12 +698,23 @@ func fetchMailFolder(client *imapclient.Client, folder string, uids []imap.UID, 
 	}
 	messages := make([]mailMessage, 0, len(fetched))
 	for _, msg := range fetched {
-		messages = append(messages, mailMessageFrom(folder, msg, msg.FindBodySection(section)))
+		out := mailMessageFrom(folder, msg)
+		if section != nil {
+			out.setBody(msg.FindBodySection(section))
+		}
+		messages = append(messages, out)
 	}
 	return messages, nil
 }
 
-func mailMessageFrom(folder string, msg *imapclient.FetchMessageBuffer, raw []byte) mailMessage {
+// Body text and snippet from the raw message, or its first mailFetchCap bytes
+func (m *mailMessage) setBody(raw []byte) {
+	m.BodyText = truncateRunes(mailBodyText(raw), mailBodyCap)
+	m.Snippet = truncateRunes(m.BodyText, mailSnippetCap)
+}
+
+// Everything but the body, which setBody adds
+func mailMessageFrom(folder string, msg *imapclient.FetchMessageBuffer) mailMessage {
 	out := mailMessage{ID: folder + ":" + strconv.FormatUint(uint64(msg.UID), 10), Date: msg.InternalDate,
 		Unread: !slices.Contains(msg.Flags, imap.FlagSeen)}
 	if env := msg.Envelope; env != nil {
@@ -569,8 +731,6 @@ func mailMessageFrom(folder string, msg *imapclient.FetchMessageBuffer, raw []by
 		}
 		out.To = strings.Join(to, ", ")
 	}
-	out.BodyText = truncateRunes(mailBodyText(raw), mailBodyCap)
-	out.Snippet = truncateRunes(out.BodyText, mailSnippetCap)
 	out.attachments = imapAttachments(msg.BodyStructure)
 	return out
 }

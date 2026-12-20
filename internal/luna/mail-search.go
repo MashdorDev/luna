@@ -66,6 +66,8 @@ type mailMessage struct {
 	DorRepliedLast *bool `json:"dor_replied_last,omitempty"`
 	// Only GET /api/mail/message shows these, so search results keep their shape
 	attachments []mailAttachment
+	// IMAP search: the body was fetched
+	bodyFetched bool
 }
 
 // A search as Sol sends it: the Gmail query, plus what IMAP can use of it
@@ -557,10 +559,11 @@ func (s *imapMailSearcher) search(ctx context.Context, query mailQuery) ([]mailM
 		messages = messages[:limit]
 	}
 	if err := fetchMailBodies(sessions, messages); err != nil {
-		if ctx.Err() != nil {
-			err = fmt.Errorf("%w: %w", ctx.Err(), err)
+		if ctx.Err() != nil || len(messages) > 0 && !slices.ContainsFunc(messages, func(m mailMessage) bool { return m.bodyFetched }) {
+			return nil, errors.Join(ctx.Err(), err)
 		}
-		return nil, err
+		// A session that broke left its batch without bodies; the hits still count
+		slog.Warn("Mail search left some bodies unread", "error", err)
 	}
 	return messages, nil
 }
@@ -610,7 +613,8 @@ func onSessions(sessions []*imapSession, n int, job func(session *imapSession, i
 	return errors.Join(errs...)
 }
 
-// Fills in the body text of the messages, mailFetchBatch uids to a fetch
+// Fills in the body text of the messages, mailFetchBatch uids to a fetch. A session
+// stops at its first failure and the others take the batches left.
 func fetchMailBodies(sessions []*imapSession, messages []mailMessage) error {
 	type batch struct {
 		folder string
@@ -650,7 +654,9 @@ func fetchMailBodies(sessions []*imapSession, messages []mailMessage) error {
 		mu.Lock()
 		defer mu.Unlock()
 		for _, msg := range fetched {
-			messages[index[b.folder+":"+strconv.FormatUint(uint64(msg.UID), 10)]].setBody(msg.FindBodySection(section))
+			message := &messages[index[b.folder+":"+strconv.FormatUint(uint64(msg.UID), 10)]]
+			message.setBody(msg.FindBodySection(section))
+			message.bodyFetched = true
 		}
 		return nil
 	})

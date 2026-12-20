@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -295,6 +296,7 @@ func TestIMAPMailSearcher(t *testing.T) {
 	appendMail("Archive", testHotelMail)
 	mem := imapmemserver.New()
 	var brokenFolders atomic.Pointer[[]string]
+	var sessions sessionCount
 	mem.AddUser(user)
 
 	tlsServer := httptest.NewUnstartedServer(nil)
@@ -306,7 +308,8 @@ func TestIMAPMailSearcher(t *testing.T) {
 	}
 	server := imapserver.New(&imapserver.Options{
 		NewSession: func(*imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {
-			return &flakySession{Session: mem.NewSession(), broken: &brokenFolders}, nil, nil
+			sessions.open()
+			return &flakySession{Session: mem.NewSession(), broken: &brokenFolders, sessions: &sessions}, nil, nil
 		},
 		Caps:         imap.CapSet{imap.CapIMAP4rev1: {}},
 		InsecureAuth: true,
@@ -373,12 +376,73 @@ func TestIMAPMailSearcher(t *testing.T) {
 			t.Errorf("%s: a message was marked read (%v)", folder, err)
 		}
 	}
+
+	// More hits than one batch: bodies come over several sessions, only for the hits kept
+	// after the merge, each on its own message, newest first across both folders
+	base := time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
+	for i := range 20 {
+		folder := "INBOX"
+		if i%3 == 0 {
+			folder = "Archive"
+		}
+		appendMail(folder, fmt.Sprintf("From: billing@shop.example\r\nSubject: Invoice %d\r\nDate: %s\r\n\r\nInvoice number %d is paid.\r\n",
+			i, base.Add(time.Duration(i)*time.Hour).Format(time.RFC1123Z), i))
+	}
+	checkInvoices := func(name string) {
+		t.Helper()
+		got, err := searcher.search(context.Background(), mailQuery{words: []string{"invoice"}, since: since, limit: 15})
+		if err != nil || len(got) != 15 {
+			t.Fatalf("%s: got %d hits, %v", name, len(got), err)
+		}
+		for i, msg := range got {
+			n := 19 - i
+			if msg.Subject != fmt.Sprintf("Invoice %d", n) || msg.BodyText != fmt.Sprintf("Invoice number %d is paid.", n) || msg.Snippet != msg.BodyText {
+				t.Fatalf("%s: hit %d is %+v", name, i, msg)
+			}
+		}
+	}
+	sessions.peak.Store(0)
+	checkInvoices("many hits")
+	if peak := sessions.peak.Load(); peak < 2 || peak > mailFetchSessions {
+		t.Errorf("bodies read over %d sessions, want 2 to %d", peak, mailFetchSessions)
+	}
+	// Extra sessions that cannot log in leave the whole read to the first
+	sessions.logins.Store(1)
+	sessions.limited.Store(true)
+	checkInvoices("no extra sessions")
+	sessions.limited.Store(false)
+}
+
+// Counts the test server's open sessions; when limited, logins is how many more
+// logins it accepts
+type sessionCount struct {
+	active, peak, logins atomic.Int32
+	limited              atomic.Bool
+}
+
+func (c *sessionCount) open() {
+	n := c.active.Add(1)
+	for peak := c.peak.Load(); n > peak && !c.peak.CompareAndSwap(peak, n); peak = c.peak.Load() {
+	}
 }
 
 // Fails EXAMINE on the folders listed in broken, to test a folder that cannot be opened
 type flakySession struct {
 	imapserver.Session
-	broken *atomic.Pointer[[]string]
+	broken   *atomic.Pointer[[]string]
+	sessions *sessionCount
+}
+
+func (s *flakySession) Login(username, password string) error {
+	if s.sessions.limited.Load() && s.sessions.logins.Add(-1) < 0 {
+		return &imap.Error{Type: imap.StatusResponseTypeNo, Code: imap.ResponseCodeLimit, Text: "too many sessions"}
+	}
+	return s.Session.Login(username, password)
+}
+
+func (s *flakySession) Close() error {
+	s.sessions.active.Add(-1)
+	return s.Session.Close()
 }
 
 func (s *flakySession) Select(name string, options *imap.SelectOptions) (*imap.SelectData, error) {

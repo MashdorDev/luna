@@ -191,6 +191,10 @@ func (widget *cockpitWidget) fetchKaneo(now time.Time) ([]cockpitRow, error) {
 
 // Kaneo returns a project with its board columns; a final column means done, planned tasks are the backlog
 func cockpitKaneoRow(data gjson.Result, base string, now time.Time) *cockpitRow {
+	// The API wraps the project in {"data": ..., "pagination": ...}; the frontend bundle it was first read from did not
+	if inner := data.Get("data"); inner.IsObject() {
+		data = inner
+	}
 	slug := data.Get("slug").String()
 	link := fmt.Sprintf("%s/dashboard/workspace/%s/project/%s/task/", base, data.Get("workspaceId").String(), data.Get("id").String())
 	ticket := func(task gjson.Result, state string) cockpitTicket {

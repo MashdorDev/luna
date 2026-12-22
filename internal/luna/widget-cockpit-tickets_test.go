@@ -78,6 +78,11 @@ func TestCockpitKaneoRow(t *testing.T) {
 	if second.Due != "2026-12-28" || row.Stack[2].Flex != 1 {
 		t.Fatalf("got %+v", row)
 	}
+	// The live API wraps the same project in a data envelope
+	wrapped := gjson.Parse(`{"data":` + data.Raw + `,"pagination":{"total":4}}`)
+	if again := cockpitKaneoRow(wrapped, "https://todos.test", time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)); again == nil || again.Group != "kan-DOR" || len(again.Items) != 2 {
+		t.Fatalf("wrapped: got %+v", again)
+	}
 }
 
 // Serves Linear pages; every page but the last says there is more. last 0 never ends, last -n fails page n

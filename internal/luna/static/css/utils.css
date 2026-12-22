@@ -648,3 +648,10 @@ details[open] .summary::after {
 .disclosure > summary::-webkit-details-marker {
     display: none;
 }
+
+/* mark-new-items: same weight and width as an old item, so marking after
+   load never shifts the row; the separator dot after the time is tinted */
+.new-since-visit,
+.list-horizontal-text > .new-since-visit:not(:last-child)::after {
+    color: var(--color-primary);
+}

@@ -583,6 +583,7 @@ pages:
 | width | string | no | |
 | desktop-navigation-width | string | no | |
 | center-vertically | boolean | no | false |
+| mark-new-items | boolean | no | false |
 | hide-desktop-navigation | boolean | no | false |
 | show-mobile-header | boolean | no | false |
 | head-widgets | array | no | |
@@ -612,6 +613,9 @@ Here are the pixel equivalents for each value:
 
 #### `center-vertically`
 When set to `true`, vertically centers the content on the page. Has no effect if the content is taller than the height of the viewport.
+
+#### `mark-new-items`
+When set to `true`, items published since the reader's previous visit to this page get their time shown in the primary color, with the separator dot after it tinted too, and screen readers hear "New since last visit" before the time. The previous visit is a timestamp kept in the browser's `localStorage`, so the first visit in a browser marks nothing.
 
 #### `hide-desktop-navigation`
 Whether to show the navigation links at the top of the page on desktop.

@@ -466,7 +466,7 @@ func (widget *cockpitWidget) fetchContainerRestarts(now time.Time) ([]cockpitRow
 
 // Sol is the personal assistant; its status webhook reports the last email digest.
 // Emails waiting on Dor go in Needs you as amber, an empty digest stays in Can wait
-// with its age so a Sol that stopped running is still visible.
+// with its age so a Sol that stopped running is still visible, and a missed slot is red.
 func (widget *cockpitWidget) fetchSol(now time.Time) ([]cockpitRow, error) {
 	request, err := cockpitRequest(http.MethodGet, widget.Sol.URL, map[string]string{"X-Status-Token": widget.Sol.Token}, nil)
 	if err != nil {
@@ -480,7 +480,14 @@ func (widget *cockpitWidget) fetchSol(now time.Time) ([]cockpitRow, error) {
 		return nil, errors.New("n8n is not up")
 	}
 	last := status.Get("lastDigest")
-	if !last.Exists() {
+	missed := "The digest did not run"
+	if due, err := time.Parse(time.RFC3339, status.Get("dueSlot").String()); err == nil {
+		missed = fmt.Sprintf("The %s digest did not run", due.Format("15:04"))
+	}
+	if !last.IsObject() {
+		if status.Get("overdue").Bool() {
+			return []cockpitRow{{Kind: "reply", Group: "sol", Tone: "hot", Big: "0", Label: "digests from Sol", Sub: missed}}, nil
+		}
 		return nil, nil
 	}
 	at, err := time.Parse(time.RFC3339, last.Get("at").String())
@@ -516,6 +523,12 @@ func (widget *cockpitWidget) fetchSol(now time.Time) ([]cockpitRow, error) {
 	}
 	if waiting > 0 {
 		row.Tone = "warn"
+	}
+	// Sol marks a scheduled slot with no digest 75 minutes in as overdue (PA-86), so a
+	// good digest from yesterday no longer reads as healthy.
+	if status.Get("overdue").Bool() {
+		row.Tone = "hot"
+		row.Sub = fmt.Sprintf("%s, last one %s ago", missed, cockpitAge(now.Sub(at)))
 	}
 	return []cockpitRow{row}, nil
 }

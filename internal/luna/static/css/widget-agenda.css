@@ -282,9 +282,10 @@
 
 /* Clocks for the home zone and calendar.zones: one line, or each zone's day side by side with Compare */
 .cw-clockbar { --cw-night: color-mix(in srgb, var(--color-text-subdue) 22%, transparent); --cw-day: color-mix(in srgb, var(--color-primary) 55%, transparent); display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-bottom: 10px; font-size: 13px; }
-.cw-clocks[hidden], .cw-compare[hidden] { display: none; }
 .cw-clocks[data-style="line"] { display: flex; flex-wrap: wrap; gap: 2px 16px; min-width: 0; }
 .cw-clocks[data-style="timeline"] { order: 3; flex: 1 0 100%; display: grid; grid-template-columns: minmax(64px, max-content) 1fr max-content; gap: 5px 12px; align-items: center; }
+/* After the looks above, which set display */
+.cw-clocks[hidden], .cw-compare[hidden] { display: none; }
 .cw-clock { display: inline-flex; align-items: baseline; gap: 5px; white-space: nowrap; }
 .cw-clock-place { color: var(--color-text-subdue); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cw-clock-time { color: var(--color-text-highlight); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }

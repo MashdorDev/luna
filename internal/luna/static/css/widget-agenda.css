@@ -48,10 +48,6 @@
 .ck-ag.hol .ck-sub { display: none; }
 .ck-agempty { color: var(--color-text-subdue); font-size: 13px; }
 
-@media (max-width: 860px) {
-    .ck-side section.ck-agenda { display: flex; flex-basis: 100%; margin-top: 4px; }
-}
-
 /* Week grid */
 .cw-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-bottom: 14px; font-size: 13px; }
 .cw-legend label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; color: var(--color-text-base); }

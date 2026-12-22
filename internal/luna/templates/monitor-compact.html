@@ -20,6 +20,7 @@
     </summary>
     <ul class="dynamic-columns list-gap-8 margin-top-10">
         {{ range .Sites }}
+        {{ if not .Status }}{{ continue }}{{ end }}
         <div class="flex items-center gap-12">
             {{ template "site" . }}
         </div>

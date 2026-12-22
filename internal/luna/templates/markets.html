@@ -3,10 +3,10 @@
 {{ define "widget-content" }}
 <div class="dynamic-columns list-gap-20 list-with-separator">
     {{ range .Markets }}
-    <div class="flex items-center gap-15">
-        <div class="min-width-0">
-            <a{{ if ne "" .SymbolLink }} href="{{ .SymbolLink }}" target="_blank" rel="noreferrer"{{ end }} class="color-highlight size-h3 block text-truncate">{{ .Symbol }}</a>
-            <div class="text-truncate">{{ .Name }}</div>
+    <div class="market-row flex items-center gap-15">
+        <div class="market-label min-width-0">
+            <a{{ if ne "" .SymbolLink }} href="{{ .SymbolLink }}" target="_blank" rel="noreferrer"{{ end }} class="market-symbol color-highlight size-h3 block text-truncate">{{ .Symbol }}</a>
+            <div class="market-name text-truncate">{{ .Name }}</div>
         </div>
 
         <a class="market-chart" {{ if ne "" .ChartLink }} href="{{ .ChartLink }}" target="_blank" rel="noreferrer"{{ end }}>
@@ -16,8 +16,8 @@
         </a>
 
         <div class="market-values shrink-0">
-            <div class="size-h3 text-right {{ if eq .PercentChange 0.0 }}{{ else if gt .PercentChange 0.0 }}color-positive{{ else }}color-negative{{ end }}">{{ printf "%+.2f" .PercentChange }}%</div>
-            <div class="text-right">{{ .Currency }}{{ .Price | formatPriceWithPrecision .PriceHint }}</div>
+            <div class="market-change size-h3 text-right{{ if eq .ChangeDirection 1 }} color-positive{{ else if eq .ChangeDirection -1 }} color-negative{{ end }}{{ if .IsBigMove }} market-change-big{{ end }}">{{ .ChangeText }}%</div>
+            <div class="market-price text-right">{{ .Currency }}{{ .Price | formatPriceWithPrecision .PriceHint }}</div>
         </div>
     </div>
     {{ end }}

@@ -441,13 +441,23 @@ function drawListCheck(root, start) {
     list?.querySelector('.cw-lcheck')?.remove();
     const head = list && !list.hidden && list.querySelector(`.cw-lday[data-day="${dayKey(start)}"]`);
     if (!head) return null;
+    const later = (node) => node.dataset.start && new Date(node.dataset.start) > start;
+    let parent = list;
     let before = head.nextElementSibling;
-    while (before && !before.classList.contains('cw-lday') && !(before.dataset.start && new Date(before.dataset.start) > start)) {
+    while (before && !before.classList.contains('cw-lday') && !later(before)) {
+        // A time among the folded meetings opens the earlier row and goes in its place there
+        const inside = before.matches('.cw-learlier') && [...before.querySelectorAll('.cw-lrow')].find(later);
+        if (inside) {
+            before.open = true;
+            parent = before;
+            before = inside;
+            break;
+        }
         before = before.nextElementSibling;
     }
     const line = element('div', 'cw-lcheck');
     line.append(element('b', '', clock(start)), zoneRows(root, start));
-    list.insertBefore(line, before);
+    parent.insertBefore(line, before);
     return line;
 }
 
@@ -456,7 +466,8 @@ function buildList(root, data) {
     const now = new Date();
     const nodes = [];
     // A rebuild (a meeting starting or ending) keeps the earlier row as it was left
-    const wasOpen = !!list.querySelector('.cw-learlier')?.open;
+    const shown = list.querySelector('.cw-learlier');
+    const wasOpen = !!shown?.open && shown.dataset.day === dayKey(data.days[0]);
     data.days.forEach((day, i) => {
         const items = [...data.allDay[i].map((event) => ({ event })), ...data.timed[i]];
         const head = element('div', 'cw-lday' + (i === 0 ? ' today' : ''));
@@ -474,6 +485,7 @@ function buildList(root, data) {
         // Today's finished meetings fold into a closed "5 earlier" row, so Now and what comes
         // next lead the list instead of sitting under the morning
         const earlier = i === 0 ? element('details', 'cw-learlier') : null;
+        if (earlier) earlier.dataset.day = dayKey(day);
         const folded = [];
         // Today gets a line at the current time, ahead of the first meeting not started yet
         const nowAt = i === 0 ? items.findIndex(({ start }) => start && start > now) : -2;

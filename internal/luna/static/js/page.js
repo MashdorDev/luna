@@ -107,20 +107,28 @@ function updateRelativeTimeForElements(elements)
 
         const text = timestampToRelativeTime(timestamp);
 
-        if (element.classList.contains("new-since-visit")) {
-            const label = document.createElement("span");
-            label.className = "visually-hidden";
-            label.textContent = "New since last visit, ";
-            element.replaceChildren(label, text);
-        } else {
+        const marked = element.classList.contains("new-since-visit");
+        const label = element.firstElementChild;
+
+        // #page is aria-live, so only touch nodes whose text really changed
+        if (marked && label === null) {
+            const newLabel = document.createElement("span");
+            newLabel.className = "visually-hidden";
+            newLabel.textContent = "New since last visit, ";
+            element.replaceChildren(newLabel, text);
+        } else if ((!marked && label !== null) || element.lastChild === null) {
             element.textContent = text;
+        } else if (element.lastChild.data !== text) {
+            element.lastChild.data = text;
         }
     }
 }
 
 // Unix seconds of the previous visit to this page, or null when the page has
 // not opted in with mark-new-items or this browser has never visited it.
-// Read once per page load so items stay marked across live widget updates.
+// The tab pins it in sessionStorage so a reload keeps the same marks, and the
+// visit is only recorded once the page is actually shown, so a tab restored
+// or opened in the background does not use up the marks.
 const newItemsSince = (() => {
     if (!document.getElementById("page")?.hasAttribute("data-mark-new-items")) {
         return null;
@@ -129,9 +137,24 @@ const newItemsSince = (() => {
     const key = `luna:last-visit:${pageData.slug}`;
 
     try {
-        const stored = parseInt(localStorage.getItem(key), 10);
-        localStorage.setItem(key, String(Math.floor(Date.now() / 1000)));
-        return Number.isNaN(stored) ? null : stored;
+        let since = sessionStorage.getItem(key);
+
+        if (since === null) {
+            since = localStorage.getItem(key) ?? "";
+            sessionStorage.setItem(key, since);
+        }
+
+        const recordVisit = () => {
+            if (document.hidden) return;
+            localStorage.setItem(key, String(Math.floor(Date.now() / 1000)));
+            document.removeEventListener("visibilitychange", recordVisit);
+        };
+
+        recordVisit();
+        document.addEventListener("visibilitychange", recordVisit);
+
+        const parsed = parseInt(since, 10);
+        return Number.isNaN(parsed) ? null : parsed;
     } catch {
         return null;
     }

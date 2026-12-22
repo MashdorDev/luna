@@ -1,4 +1,6 @@
 // Home page behaviour. Uses event delegation because widget updates morph the DOM.
+import { TOP_SITES } from './top-sites.js';
+
 let openGroup = null;
 let cursor = -1;
 let query = '';
@@ -20,6 +22,84 @@ function addressFrom(text) {
 }
 
 const root = () => document.querySelector('.cockpit');
+
+// Sites opened from the search box, as url: { t: title, n: visits }
+const HISTORY_KEY = 'luna-sites';
+const readHistory = () => {
+    try {
+        const history = JSON.parse(localStorage.getItem(HISTORY_KEY));
+        return history && typeof history === 'object' ? history : {};
+    } catch { return {}; }
+};
+
+// Query and hash are dropped so tokens in pasted links are not kept
+function remember(link, title) {
+    const url = link.split(/[?#]/)[0];
+    const history = readHistory();
+    history[url] = { t: title, n: (history[url]?.n || 0) + 1 };
+    try { localStorage.setItem(HISTORY_KEY, JSON.stringify(history)); } catch { /* private mode */ }
+}
+
+let lunaLinks = null;
+const pageLinks = () => {
+    if (!lunaLinks) {
+        try { lunaLinks = JSON.parse(root()?.dataset.ckLinks || '[]'); } catch { lunaLinks = []; }
+    }
+    return lunaLinks;
+};
+
+// github.com/x/ shows as github.com/x
+const shortURL = (url) => url.replace(/^(https?:\/\/)?(www\.)?/i, '').replace(/\/$/, '');
+
+// Up to 5 sites whose address or a word of whose name starts with what was typed.
+// Sites opened from here come first (most visited first), then Luna's own links, then popular sites.
+function suggestSites(text, address) {
+    text = shortURL(text);
+    if (!text) return [];
+    const history = readHistory();
+    const sources = [
+        Object.entries(history).sort((a, b) => b[1].n - a[1].n).map(([u, v]) => ({ u, t: v.t })),
+        pageLinks(),
+        TOP_SITES,
+    ];
+    const seen = new Set(address ? [shortURL(address).toLowerCase()] : []);
+    const picks = [];
+    for (const source of sources) {
+        const byAddress = [];
+        const byName = [];
+        for (const site of source) {
+            const key = shortURL(site.u).toLowerCase();
+            if (seen.has(key)) continue;
+            const name = (site.t || '').toLowerCase();
+            if (key.startsWith(text)) byAddress.push(site);
+            else if (name.startsWith(text) || name.split(/\s+/).some((word) => word.startsWith(text))) byName.push(site);
+            else continue;
+            seen.add(key);
+        }
+        // History keeps its visit order; the others put shorter addresses first
+        if (source !== sources[0]) [byAddress, byName].forEach((list) => list.sort((a, b) => a.u.length - b.u.length));
+        picks.push(...byAddress, ...byName);
+    }
+    return picks.slice(0, 5);
+}
+
+function goRow(url, label, title) {
+    const go = document.createElement('a');
+    go.className = 'ck-item ck-go';
+    go.href = url;
+    go.dataset.title = title;
+    const name = document.createElement('b');
+    name.textContent = 'Go to ' + label;
+    go.append(name);
+    if (title) {
+        const tag = document.createElement('span');
+        tag.className = 'ck-tag';
+        tag.textContent = title;
+        go.append(tag);
+        go.classList.add('ck-site');
+    }
+    return go;
+}
 
 function restoreOpen() {
     document.querySelectorAll('.ck-row').forEach((row) => {
@@ -65,15 +145,9 @@ function runSearch() {
     const hits = [...board.querySelectorAll('.ck-item')].filter((item) => item.textContent.toLowerCase().includes(query));
     const rows = hits.map((item) => item.cloneNode(true));
     const address = addressFrom(typed);
-    if (address) {
-        const go = document.createElement('a');
-        go.className = 'ck-item ck-go';
-        go.href = address;
-        const name = document.createElement('b');
-        name.textContent = 'Go to ' + typed;
-        go.append(name);
-        rows.unshift(go);
-    }
+    const sites = suggestSites(query, address).map((site) => goRow(site.u, shortURL(site.u), site.t));
+    rows.unshift(...sites);
+    if (address) rows.unshift(goRow(address, typed, ''));
     results.replaceChildren(...rows);
     if (!rows.length && !document.querySelector('.ck-app.hit')) {
         const empty = document.createElement('div');
@@ -204,6 +278,11 @@ document.addEventListener('click', (event) => {
     restoreOpen();
 });
 
+document.addEventListener('click', (event) => {
+    const go = event.target.closest('#ck-results .ck-go');
+    if (go) remember(go.href, go.dataset.title || shortURL(go.href));
+});
+
 document.addEventListener('input', (event) => {
     if (event.target.id !== 'ck-q') return;
     rawTyped = event.target.value;
@@ -225,9 +304,12 @@ document.addEventListener('keydown', (event) => {
             cursor = Math.max(-1, cursor + (event.key === 'ArrowDown' ? 1 : -1));
             paintCursor();
         } else if (event.key === 'Enter' && query) {
-            const pick = targets()[Math.max(cursor, 0)];
-            if (pick && pick.classList.contains('ck-go')) window.location.assign(pick.href);
-            else if (pick) window.open(pick.href, '_blank', 'noreferrer');
+            // With nothing picked, suggested sites are skipped so Enter still searches
+            const pick = cursor > -1 ? targets()[cursor] : targets().find((node) => !node.classList.contains('ck-site'));
+            if (pick && pick.classList.contains('ck-go')) {
+                remember(pick.href, pick.dataset.title || shortURL(pick.href));
+                window.location.assign(pick.href);
+            } else if (pick) window.open(pick.href, '_blank', 'noreferrer');
             else window.location.assign(root().dataset.ckSearch.replace('{QUERY}', encodeURIComponent(typed)));
         } else if (event.key === 'Enter' && cursor > -1) {
             event.preventDefault();

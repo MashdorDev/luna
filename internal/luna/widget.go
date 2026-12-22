@@ -184,6 +184,8 @@ type widgetBase struct {
 type widgetProviders struct {
 	assetResolver func(string) string
 	calendar      *calendarHub
+	// Every link on Luna's pages as JSON, for the Home search to suggest
+	siteLinks string
 }
 
 func (w *widgetBase) requiresUpdate(now *time.Time) bool {

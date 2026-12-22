@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"html/template"
 	"log/slog"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
@@ -1366,4 +1367,55 @@ func (widget *cockpitWidget) fetchQuotes(now time.Time) marketList {
 		quotes = append(quotes, result...)
 	}
 	return quotes
+}
+
+type siteLink struct {
+	Title string `json:"t"`
+	URL   string `json:"u"`
+}
+
+// siteLinksJSON lists the links of every bookmark, monitor and Home app once, so the
+// Home search can offer them as you type
+func siteLinksJSON(widgets map[uint64]widget) string {
+	links := []siteLink{}
+	add := func(title, url string) {
+		if title == "" || !(strings.HasPrefix(url, "https://") || strings.HasPrefix(url, "http://")) {
+			return
+		}
+		if !slices.ContainsFunc(links, func(link siteLink) bool { return link.URL == url }) {
+			links = append(links, siteLink{title, url})
+		}
+	}
+	// Widget ids follow the config order, so the first title for a link wins every time
+	for _, id := range slices.Sorted(maps.Keys(widgets)) {
+		switch w := widgets[id].(type) {
+		case *bookmarksWidget:
+			for _, group := range w.Groups {
+				for _, link := range group.Links {
+					add(link.Title, link.URL)
+				}
+			}
+		case *monitorWidget:
+			for _, site := range w.Sites {
+				add(site.Title, site.DefaultURL)
+			}
+		case *cockpitWidget:
+			for _, app := range w.Apps {
+				add(app.Title, app.URL)
+			}
+			for _, site := range w.Sites {
+				add(site.Title, site.DefaultURL)
+			}
+		}
+	}
+	slices.SortFunc(links, func(a, b siteLink) int { return strings.Compare(a.URL, b.URL) })
+	encoded, _ := json.Marshal(links)
+	return string(encoded)
+}
+
+func (widget *cockpitWidget) SiteLinks() string {
+	if widget.Providers == nil {
+		return "[]"
+	}
+	return widget.Providers.siteLinks
 }

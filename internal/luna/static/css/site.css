@@ -1,5 +1,6 @@
 :root[data-scheme=light] {
     --scheme: 100% -;
+    --color-warn: hsl(39, 90%, 34%);
 }
 
 .page {

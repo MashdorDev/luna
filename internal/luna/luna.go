@@ -237,6 +237,8 @@ func newApplication(c *config) (*application, error) {
 		}
 	}
 
+	providers.siteLinks = siteLinksJSON(app.widgetByID)
+
 	config.Server.BaseURL = strings.TrimRight(config.Server.BaseURL, "/")
 	config.Theme.CustomCSSFile = app.resolveUserDefinedAssetPath(config.Theme.CustomCSSFile)
 	config.Branding.LogoURL = app.resolveUserDefinedAssetPath(config.Branding.LogoURL)

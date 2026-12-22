@@ -754,6 +754,9 @@ func (a *application) server() (func() error, func() error) {
 	if handler := newServerHealthHandlerFromEnv(); handler != nil {
 		mux.Handle("GET /api/health/server", handler)
 	}
+	if handler := newCockpitTicketsHandlerFromEnv(a.widgetByID); handler != nil {
+		mux.Handle("GET /api/cockpit/tickets", handler)
+	}
 
 	mux.HandleFunc("GET /calendar-sw.js", func(w http.ResponseWriter, r *http.Request) {
 		script, err := fs.ReadFile(staticFS, "js/calendar-sw.js")

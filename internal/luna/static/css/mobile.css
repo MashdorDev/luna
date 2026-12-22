@@ -232,4 +232,8 @@
         line-clamp: 3;
         -webkit-line-clamp: 3;
     }
+
+    .news-compact .rss-detailed-description {
+        display: none;
+    }
 }

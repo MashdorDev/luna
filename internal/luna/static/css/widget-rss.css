@@ -54,3 +54,19 @@
     aspect-ratio: 3 / 2;
     height: 8.7rem;
 }
+
+/* Opt-in compact layout for a news feed (css-class: news-compact) */
+.news-compact .rss-detailed-thumbnail > * {
+    width: 88px;
+    height: 58px;
+    aspect-ratio: auto;
+}
+
+/* Items without an image get no placeholder box */
+.news-compact .rss-detailed-thumbnail:not(:has(> img)) {
+    display: none;
+}
+
+.news-compact .attachments {
+    display: none;
+}

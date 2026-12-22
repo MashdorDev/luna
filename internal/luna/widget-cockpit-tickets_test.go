@@ -1,6 +1,12 @@
 package luna
 
 import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -45,7 +51,7 @@ func TestCockpitLinearRows(t *testing.T) {
  {"identifier":"SPI-4","title":"Fix login","url":"https://linear.app/s/issue/SPI-4","dueDate":"2026-12-24","state":{"name":"In Progress","type":"started"},"team":{"key":"SPI","name":"Spiritune"}},
  {"identifier":"SPI-9","title":"Later","url":"u","dueDate":null,"state":{"name":"Backlog","type":"backlog"},"team":{"key":"SPI","name":"Spiritune"}},
  {"identifier":"OPS-1","title":"Rotate keys","url":"u2","state":{"name":"Todo","type":"unstarted"},"team":{"key":"OPS","name":"Ops"}}]}}}`)
-	rows := cockpitLinearRows(data, time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC))
+	rows := cockpitLinearRows(data.Get("data.issues.nodes").Array(), time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC))
 	if len(rows) != 2 || rows[0].Group != "lin-SPI" || rows[1].Group != "lin-OPS" {
 		t.Fatalf("got %+v", rows)
 	}
@@ -71,5 +77,86 @@ func TestCockpitKaneoRow(t *testing.T) {
 	}
 	if second.Due != "2026-12-28" || row.Stack[2].Flex != 1 {
 		t.Fatalf("got %+v", row)
+	}
+}
+
+// Serves Linear pages; every page but the last (or all, when last is 0) says there is more
+func cockpitLinearServer(t *testing.T, last int, calls *int) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Variables map[string]string `json:"variables"`
+		}
+		json.NewDecoder(r.Body).Decode(&body)
+		*calls++
+		if want := fmt.Sprintf("c%d", *calls-1); *calls > 1 && body.Variables["after"] != want {
+			t.Errorf("page %d: after %q, want %q", *calls, body.Variables["after"], want)
+		}
+		more := last == 0 || *calls < last
+		fmt.Fprintf(w, `{"data":{"issues":{"nodes":[{"identifier":"SPI-%d","title":"t","state":{"name":"Todo","type":"unstarted"},"team":{"key":"SPI","name":"Spiritune"}}],
+ "pageInfo":{"hasNextPage":%t,"endCursor":"c%d"}}}}`, *calls, more, *calls)
+	}))
+	t.Cleanup(server.Close)
+	old := cockpitLinearURL
+	cockpitLinearURL = server.URL
+	t.Cleanup(func() { cockpitLinearURL = old })
+}
+
+func TestCockpitLinearPages(t *testing.T) {
+	calls := 0
+	cockpitLinearServer(t, 3, &calls)
+	widget := &cockpitWidget{}
+	rows, err := widget.fetchLinear(time.Now())
+	if err != nil || calls != 3 || len(rows) != 1 || rows[0].Big != "3" || strings.Contains(rows[0].Sub, "not shown") {
+		t.Fatalf("calls %d err %v rows %+v", calls, err, rows)
+	}
+}
+
+func TestCockpitLinearStopsAtPageCap(t *testing.T) {
+	calls := 0
+	cockpitLinearServer(t, 0, &calls)
+	widget := &cockpitWidget{}
+	rows, err := widget.fetchLinear(time.Now())
+	if err != nil || calls != cockpitLinearMaxPages || len(rows) != 1 || !strings.HasSuffix(rows[0].Sub, ", older issues not shown") {
+		t.Fatalf("calls %d err %v rows %+v", calls, err, rows)
+	}
+}
+
+func TestCockpitKaneoFetchesInParallel(t *testing.T) {
+	var inFlight, peak atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := inFlight.Add(1)
+		defer inFlight.Add(-1)
+		for {
+			p := peak.Load()
+			if n <= p || peak.CompareAndSwap(p, n) {
+				break
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+		slug := strings.TrimPrefix(r.URL.Path, "/api/task/tasks/")
+		if slug == "BAD" {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		fmt.Fprintf(w, `{"id":"%s","slug":"%s","name":"%s","columns":[{"id":"to-do","name":"To Do","tasks":[{"id":"t1","number":1,"title":"x"}]}]}`, slug, slug, slug)
+	}))
+	defer server.Close()
+
+	widget := &cockpitWidget{}
+	widget.Kaneo.URL = server.URL
+	widget.Kaneo.Projects = []string{"A", "B", "BAD", "C", "D", "E"}
+	rows, err := widget.fetchKaneo(time.Now())
+	if err == nil {
+		t.Fatal("want the failing project's error")
+	}
+	var groups []string
+	for _, row := range rows {
+		groups = append(groups, row.Group)
+	}
+	if strings.Join(groups, ",") != "kan-A,kan-B,kan-C,kan-D,kan-E" {
+		t.Fatalf("got %v", groups)
+	}
+	if p := peak.Load(); p < 2 || p > 4 {
+		t.Fatalf("peak concurrency %d, want 2 to 4", p)
 	}
 }

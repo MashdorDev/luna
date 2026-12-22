@@ -73,6 +73,14 @@ type cockpitWidget struct {
 		Workspace string `yaml:"workspace"`
 		Token     string `yaml:"token"`
 	} `yaml:"plane"`
+	Linear struct {
+		Token string `yaml:"token"`
+	} `yaml:"linear"`
+	Kaneo struct {
+		URL      string   `yaml:"url"`
+		Token    string   `yaml:"token"`
+		Projects []string `yaml:"projects"`
+	} `yaml:"kaneo"`
 	Invoices []struct {
 		URL   string `yaml:"url"`
 		Token string `yaml:"token"`
@@ -286,6 +294,8 @@ func (widget *cockpitWidget) update(ctx context.Context) {
 	run("GitHub activity", widget.GitHubToken != "", widget.fetchGitHubActivity)
 	run("GlitchTip", widget.GlitchTip.URL != "", func() ([]cockpitRow, error) { return widget.fetchGlitchTip(now) })
 	run("Plane", widget.Plane.URL != "", func() ([]cockpitRow, error) { return widget.fetchPlane(now) })
+	run("Linear", widget.Linear.Token != "", func() ([]cockpitRow, error) { return widget.fetchLinear(now) })
+	run("Kaneo", widget.Kaneo.URL != "", func() ([]cockpitRow, error) { return widget.fetchKaneo(now) })
 	run("Array", widget.ArrayStatus.File != "", func() ([]cockpitRow, error) { return widget.fetchArrayStatus(now) })
 	run("Containers", widget.ContainerRestarts.SockPath != "", func() ([]cockpitRow, error) { return widget.fetchContainerRestarts(now) })
 	for i := range widget.Invoices {
@@ -883,62 +893,26 @@ func (widget *cockpitWidget) fetchPlaneProject(project cockpitProject, now time.
 		return nil, err
 	}
 
-	var doing, todo []cockpitItem
-	backlog, overdue := 0, 0
-	nextDue, nextDate := -1, ""
+	var tickets []cockpitTicket
 	for _, issue := range data.Get("results").Array() {
 		group := issue.Get("state.group").String()
-		if group == "backlog" {
-			backlog++
-			continue
-		}
-		if group != "started" && group != "unstarted" {
+		if group != "backlog" && group != "started" && group != "unstarted" {
 			continue
 		}
 		seq := issue.Get("sequence_id").String()
-		state := strings.ToLower(issue.Get("state.name").String())
-		item := cockpitItem{
-			Title: issue.Get("name").String(), Tag: state, Prefix: state,
-			URL: fmt.Sprintf("%s/%s/browse/%s-%s/", p.URL, p.Workspace, project.Identifier, seq),
-		}
-		target := issue.Get("target_date").String()
-		if due, err := time.ParseInLocation("2006-01-02", target, now.Location()); err == nil {
-			item.Due = target
-			days := cockpitDaysBetween(now, due)
-			if days < 0 {
-				overdue++
-			} else if nextDue < 0 || days < nextDue {
-				nextDue, nextDate = days, target
-			}
-		}
-		if group == "started" {
-			doing = append(doing, item)
-		} else {
-			todo = append(todo, item)
-		}
+		tickets = append(tickets, cockpitTicket{
+			cockpitItem: cockpitTicketItem(project.Identifier+"-"+seq, issue.Get("name").String(), issue.Get("state.name").String(),
+				fmt.Sprintf("%s/%s/browse/%s-%s/", p.URL, p.Workspace, project.Identifier, seq), issue.Get("target_date").String()),
+			Started: group == "started",
+			Backlog: group == "backlog",
+		})
 	}
 
-	active := len(doing) + len(todo)
-	if active == 0 && backlog == 0 {
-		return nil, nil
+	row := cockpitTicketRow("iss-"+project.Identifier, project.Name, tickets, now)
+	if row != nil && data.Get("next_page_results").Bool() {
+		row.Sub += ", older issues not shown"
 	}
-	sub := fmt.Sprintf("%d in progress", len(doing))
-	if overdue > 0 {
-		sub += fmt.Sprintf(", %d overdue", overdue)
-	}
-	if data.Get("next_page_results").Bool() {
-		sub += ", older issues not shown"
-	}
-	return &cockpitRow{
-		Kind: "iss", Group: "iss-" + project.Identifier, Big: strconv.Itoa(active), Label: project.Name + " issues active", Sub: sub, Hint: "See issues",
-		Note: "next", Noted: nextDate,
-		Items: append(doing, todo...),
-		Stack: []cockpitSegment{
-			{Flex: float64(len(doing)), Color: "positive", Opacity: 1},
-			{Flex: float64(len(todo)), Color: "primary", Opacity: 1},
-			{Flex: float64(backlog), Color: "faint", Opacity: 1},
-		},
-	}, nil
+	return row, nil
 }
 
 func startOfCockpitDay(t time.Time) time.Time {

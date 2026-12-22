@@ -1,0 +1,181 @@
+package luna
+
+import (
+	"fmt"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/tidwall/gjson"
+)
+
+// One open ticket from Plane, Linear or Kaneo, before it is folded into a row
+type cockpitTicket struct {
+	cockpitItem
+	Started bool
+	Backlog bool
+}
+
+func cockpitTicketItem(key, title, state, url, due string) cockpitItem {
+	state = strings.ToLower(state)
+	return cockpitItem{Title: key + " " + title, Tag: state, Prefix: state, URL: url, Due: due}
+}
+
+// In progress first, then to do, each by due date with undated last; backlog only counts
+func cockpitTicketRow(group, label string, tickets []cockpitTicket, now time.Time) *cockpitRow {
+	var doing, todo []cockpitItem
+	backlog, overdue := 0, 0
+	nextDue, nextDate := -1, ""
+	for _, ticket := range tickets {
+		if ticket.Backlog {
+			backlog++
+			continue
+		}
+		item := ticket.cockpitItem
+		if due, err := time.ParseInLocation("2006-01-02", item.Due, now.Location()); err == nil {
+			days := cockpitDaysBetween(now, due)
+			if days < 0 {
+				overdue++
+			} else if nextDue < 0 || days < nextDue {
+				nextDue, nextDate = days, item.Due
+			}
+		} else {
+			item.Due = ""
+		}
+		if ticket.Started {
+			doing = append(doing, item)
+		} else {
+			todo = append(todo, item)
+		}
+	}
+	if len(doing)+len(todo) == 0 && backlog == 0 {
+		return nil
+	}
+	byDue := func(a, b cockpitItem) int {
+		if (a.Due == "") != (b.Due == "") {
+			if a.Due == "" {
+				return 1
+			}
+			return -1
+		}
+		return strings.Compare(a.Due, b.Due)
+	}
+	slices.SortStableFunc(doing, byDue)
+	slices.SortStableFunc(todo, byDue)
+
+	sub := fmt.Sprintf("%d in progress", len(doing))
+	if overdue > 0 {
+		sub += fmt.Sprintf(", %d overdue", overdue)
+	}
+	return &cockpitRow{
+		Kind: "iss", Group: group, Big: strconv.Itoa(len(doing) + len(todo)), Label: label + " issues active", Sub: sub, Hint: "See issues",
+		Note: "next", Noted: nextDate,
+		Items: append(doing, todo...),
+		Stack: []cockpitSegment{
+			{Flex: float64(len(doing)), Color: "positive", Opacity: 1},
+			{Flex: float64(len(todo)), Color: "primary", Opacity: 1},
+			{Flex: float64(backlog), Color: "faint", Opacity: 1},
+		},
+	}
+}
+
+// Dor's issues plus unassigned ones: a client workspace often leaves its tickets unassigned
+const cockpitLinearQuery = `{ issues(first: 100, orderBy: updatedAt, filter: {state: {type: {nin: ["completed", "canceled"]}},
+  or: [{assignee: {null: true}}, {assignee: {isMe: {eq: true}}}]}) {
+  nodes { identifier title url dueDate state { name type } team { key name } } } }`
+
+func (widget *cockpitWidget) fetchLinear(now time.Time) ([]cockpitRow, error) {
+	request, err := cockpitRequest("POST", "https://api.linear.app/graphql", map[string]string{"Authorization": widget.Linear.Token}, map[string]string{"query": cockpitLinearQuery})
+	if err != nil {
+		return nil, err
+	}
+	data, err := cockpitFetch(request)
+	if err != nil {
+		return nil, err
+	}
+	if message := data.Get("errors.0.message").String(); message != "" {
+		return nil, fmt.Errorf("Linear: %s", message)
+	}
+	return cockpitLinearRows(data, now), nil
+}
+
+// One row per Linear team
+func cockpitLinearRows(data gjson.Result, now time.Time) []cockpitRow {
+	var teams []string
+	names := map[string]string{}
+	tickets := map[string][]cockpitTicket{}
+	for _, issue := range data.Get("data.issues.nodes").Array() {
+		team := issue.Get("team.key").String()
+		if _, seen := names[team]; !seen {
+			teams = append(teams, team)
+			names[team] = issue.Get("team.name").String()
+		}
+		kind := issue.Get("state.type").String()
+		tickets[team] = append(tickets[team], cockpitTicket{
+			cockpitItem: cockpitTicketItem(issue.Get("identifier").String(), issue.Get("title").String(), issue.Get("state.name").String(), issue.Get("url").String(), issue.Get("dueDate").String()),
+			Started:     kind == "started",
+			Backlog:     kind == "backlog",
+		})
+	}
+	var rows []cockpitRow
+	for _, team := range teams {
+		if row := cockpitTicketRow("lin-"+team, names[team], tickets[team], now); row != nil {
+			rows = append(rows, *row)
+		}
+	}
+	return rows
+}
+
+func (widget *cockpitWidget) fetchKaneo(now time.Time) ([]cockpitRow, error) {
+	k := widget.Kaneo
+	var rows []cockpitRow
+	for _, project := range k.Projects {
+		request, err := cockpitRequest("GET", k.URL+"/api/task/tasks/"+url.PathEscape(project), map[string]string{"Authorization": "Bearer " + k.Token}, nil)
+		if err != nil {
+			return rows, err
+		}
+		data, err := cockpitFetch(request)
+		if err != nil {
+			return rows, err
+		}
+		if row := cockpitKaneoRow(data, k.URL, now); row != nil {
+			rows = append(rows, *row)
+		}
+	}
+	return rows, nil
+}
+
+// Kaneo returns a project with its board columns; a final column means done, planned tasks are the backlog
+func cockpitKaneoRow(data gjson.Result, base string, now time.Time) *cockpitRow {
+	slug := data.Get("slug").String()
+	link := fmt.Sprintf("%s/dashboard/workspace/%s/project/%s/task/", base, data.Get("workspaceId").String(), data.Get("id").String())
+	ticket := func(task gjson.Result, state string) cockpitTicket {
+		due := task.Get("dueDate").String()
+		if len(due) > 10 {
+			due = due[:10]
+		}
+		key := slug + "-" + task.Get("number").String()
+		return cockpitTicket{cockpitItem: cockpitTicketItem(key, task.Get("title").String(), state, link+task.Get("id").String(), due)}
+	}
+	var tickets []cockpitTicket
+	columns := data.Get("columns").Array()
+	for i, column := range columns {
+		if column.Get("isFinal").Bool() || column.Get("id").String() == "done" {
+			continue
+		}
+		for _, task := range column.Get("tasks").Array() {
+			t := ticket(task, column.Get("name").String())
+			// Kaneo's default board runs to do, in progress, in review, done
+			t.Started = i > 0
+			tickets = append(tickets, t)
+		}
+	}
+	for _, task := range data.Get("plannedTasks").Array() {
+		t := ticket(task, "planned")
+		t.Backlog = true
+		tickets = append(tickets, t)
+	}
+	return cockpitTicketRow("kan-"+slug, data.Get("name").String(), tickets, now)
+}

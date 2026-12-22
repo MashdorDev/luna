@@ -1,6 +1,7 @@
 package luna
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -82,31 +83,64 @@ func cockpitTicketRow(group, label string, tickets []cockpitTicket, now time.Tim
 }
 
 // Dor's issues plus unassigned ones: a client workspace often leaves its tickets unassigned
-const cockpitLinearQuery = `{ issues(first: 100, orderBy: updatedAt, filter: {state: {type: {nin: ["completed", "canceled"]}},
+const cockpitLinearQuery = `query($after: String) { issues(first: 100, after: $after, orderBy: updatedAt, filter: {state: {type: {nin: ["completed", "canceled"]}},
   or: [{assignee: {null: true}}, {assignee: {isMe: {eq: true}}}]}) {
-  nodes { identifier title url dueDate state { name type } team { key name } } } }`
+  nodes { identifier title url dueDate state { name type } team { key name } } pageInfo { hasNextPage endCursor } } }`
+
+// Up to 500 open issues; past that the rows say older ones are missing
+const cockpitLinearMaxPages = 5
+
+var cockpitLinearURL = "https://api.linear.app/graphql"
 
 func (widget *cockpitWidget) fetchLinear(now time.Time) ([]cockpitRow, error) {
-	request, err := cockpitRequest("POST", "https://api.linear.app/graphql", map[string]string{"Authorization": widget.Linear.Token}, map[string]string{"query": cockpitLinearQuery})
+	var nodes []gjson.Result
+	variables := map[string]any{}
+	more, err := false, error(nil)
+	for page := 0; page < cockpitLinearMaxPages; page++ {
+		var data gjson.Result
+		if data, err = cockpitLinearPage(widget.Linear.Token, variables); err != nil {
+			// Keep the pages already in hand rather than blank the rows
+			more = page > 0
+			break
+		}
+		nodes = append(nodes, data.Get("data.issues.nodes").Array()...)
+		cursor := data.Get("data.issues.pageInfo.endCursor").String()
+		more = data.Get("data.issues.pageInfo.hasNextPage").Bool() && cursor != ""
+		if !more {
+			break
+		}
+		variables["after"] = cursor
+	}
+	rows := cockpitLinearRows(nodes, now)
+	if more {
+		for i := range rows {
+			rows[i].Sub += ", older issues not shown"
+		}
+	}
+	return rows, err
+}
+
+func cockpitLinearPage(token string, variables map[string]any) (gjson.Result, error) {
+	request, err := cockpitRequest("POST", cockpitLinearURL, map[string]string{"Authorization": token}, map[string]any{"query": cockpitLinearQuery, "variables": variables})
 	if err != nil {
-		return nil, err
+		return gjson.Result{}, err
 	}
 	data, err := cockpitFetch(request)
 	if err != nil {
-		return nil, err
+		return gjson.Result{}, err
 	}
 	if message := data.Get("errors.0.message").String(); message != "" {
-		return nil, fmt.Errorf("Linear: %s", message)
+		return gjson.Result{}, fmt.Errorf("Linear: %s", message)
 	}
-	return cockpitLinearRows(data, now), nil
+	return data, nil
 }
 
 // One row per Linear team
-func cockpitLinearRows(data gjson.Result, now time.Time) []cockpitRow {
+func cockpitLinearRows(nodes []gjson.Result, now time.Time) []cockpitRow {
 	var teams []string
 	names := map[string]string{}
 	tickets := map[string][]cockpitTicket{}
-	for _, issue := range data.Get("data.issues.nodes").Array() {
+	for _, issue := range nodes {
 		team := issue.Get("team.key").String()
 		if _, seen := names[team]; !seen {
 			teams = append(teams, team)
@@ -128,23 +162,31 @@ func cockpitLinearRows(data gjson.Result, now time.Time) []cockpitRow {
 	return rows
 }
 
+// Projects load side by side, at most four at a time, so one slow project does not hold up the rest
 func (widget *cockpitWidget) fetchKaneo(now time.Time) ([]cockpitRow, error) {
 	k := widget.Kaneo
-	var rows []cockpitRow
-	for _, project := range k.Projects {
+	fetch := func(project string) (*cockpitRow, error) {
 		request, err := cockpitRequest("GET", k.URL+"/api/task/tasks/"+url.PathEscape(project), map[string]string{"Authorization": "Bearer " + k.Token}, nil)
 		if err != nil {
-			return rows, err
+			return nil, err
 		}
 		data, err := cockpitFetch(request)
 		if err != nil {
-			return rows, err
+			return nil, fmt.Errorf("%s: %w", project, err)
 		}
-		if row := cockpitKaneoRow(data, k.URL, now); row != nil {
+		return cockpitKaneoRow(data, k.URL, now), nil
+	}
+	results, errs, err := workerPoolDo(newJob(fetch, k.Projects).withWorkers(4))
+	if err != nil {
+		return nil, err
+	}
+	var rows []cockpitRow
+	for _, row := range results {
+		if row != nil {
 			rows = append(rows, *row)
 		}
 	}
-	return rows, nil
+	return rows, errors.Join(errs...)
 }
 
 // Kaneo returns a project with its board columns; a final column means done, planned tasks are the backlog

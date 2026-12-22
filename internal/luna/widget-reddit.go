@@ -579,6 +579,10 @@ func (widget *redditWidget) fetchNewAppAccessToken() error {
 		return err
 	}
 
+	if response.AccessToken == "" {
+		return errors.New("reddit returned no app access token")
+	}
+
 	app.accessToken = response.AccessToken
 	app.tokenExpiresAt = time.Now().Add(time.Duration(response.ExpiresIn) * time.Second)
 

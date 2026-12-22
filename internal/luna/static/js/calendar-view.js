@@ -401,7 +401,7 @@ function buildWeek(root, data) {
                 const time = element('span', 'cw-time', length < 60 ? clock(item.start) : `${clock(item.start)} - ${clock(item.end)}`);
                 if (event.link) time.prepend(videoMark());
                 block.append(time);
-            }
+            } else if (event.link) name.prepend(videoMark());
             if (length >= 90) block.append(element('span', 'cw-where', event.location && !/^https?:/i.test(event.location) ? event.location : event.calendars.join(', ')));
             column.append(block);
         });

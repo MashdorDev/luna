@@ -23,7 +23,8 @@
 .widget-group-title-current {
     border-bottom-color: currentColor;
     color: var(--color-text-highlight);
-    font-weight: 600;
+    /* faux bold: font-weight would widen the tab and shift the row on switch */
+    text-shadow: 0.04em 0 0 currentColor;
 }
 
 .widget-group-content:not(.widget-group-content-current) {

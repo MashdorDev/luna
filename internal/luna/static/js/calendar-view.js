@@ -2,6 +2,8 @@
 // when the two differ. Which calendars show is kept on each device.
 const STORE = 'luna-calendars';
 const SOON = 3 * 60 * 60 * 1000;
+// Home shows a preview, the Calendar page has the rest
+const AGENDA_ROWS = 3;
 
 function choices() {
     try {
@@ -66,7 +68,6 @@ function setHidden(node, hidden) {
 
 function paintAgenda(root) {
     const shown = shownFor(root);
-    const home = root.dataset.calHome;
     const now = new Date();
     const today = dayKey(now);
     const tomorrow = dayKey(addDays(now, 1));
@@ -87,22 +88,34 @@ function paintAgenda(root) {
             at = start.getTime();
             day = dayKey(start) < today ? today : dayKey(start);
             visible = end > now && day <= tomorrow;
-            setText(item.querySelector('[data-cal-time]'), timeRange(start, end, home));
+            // The event dialog lists every zone, so Home rows keep to the device's
+            setText(item.querySelector('[data-cal-time]'), `${clock(start)} - ${clock(end)}`);
             const live = start <= now;
             setText(left, live ? `now, ${duration(end - now)} left` : start - now < SOON ? `in ${duration(start - now)}` : '');
             if (item.classList.contains('live') !== live) item.classList.toggle('live', live);
         }
         visible = visible && item.dataset.calNames.split('|').some(shown);
-        setHidden(item, !visible);
         setHidden(item.querySelector('[data-cal-label]'), true);
         if (visible) shownItems.push({ item, day, at });
+        else setHidden(item, true);
     });
 
     // The server sorts by the home zone's days. CSS order puts them in this device's days
     // without moving nodes, which the next widget update would undo.
     shownItems.sort((a, b) => a.day.localeCompare(b.day) || a.at - b.at);
+    const rest = shownItems.splice(AGENDA_ROWS);
+    rest.forEach(({ item }) => setHidden(item, true));
+    const more = root.querySelector('[data-cal-more]');
+    if (more) {
+        const days = new Set(rest.map(({ day }) => day));
+        const when = days.size > 1 ? '' : days.has(today) ? ' today' : ' tomorrow';
+        setText(more, `${rest.length} more${when}`);
+        setHidden(more, rest.length === 0);
+        if (!more.getAttribute('href')) more.href = `${BASE}/calendar`;
+    }
     let lastDay = null;
     shownItems.forEach(({ item, day }, index) => {
+        setHidden(item, false);
         const order = String(index + 1);
         if (item.style.order !== order) item.style.order = order;
         if (day === lastDay) return;

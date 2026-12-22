@@ -25,10 +25,11 @@
 .ck-h { font-size: 13px; font-weight: 500; color: var(--color-text-subdue); margin: 30px 0 4px; }
 .ck-h:first-child { font-size: 15px; font-weight: 600; color: var(--color-text-highlight); margin-top: 26px; }
 .ck-row { border-top: 1px solid var(--color-separator); }
-.ck-line { display: grid; grid-template-columns: 64px minmax(0, 1fr) 132px; gap: 16px; align-items: center; width: calc(100% + 16px); margin: 0 -8px; padding: 13px 8px; background: none; border: 0; border-radius: 8px; text-align: left; cursor: pointer; }
+.ck-line { display: grid; grid-template-columns: var(--ck-num, 64px) minmax(0, 1fr) 132px; gap: 16px; align-items: center; width: calc(100% + 16px); margin: 0 -8px; padding: 13px 8px; background: none; border: 0; border-radius: 8px; text-align: left; cursor: pointer; }
 .ck-line:hover, .ck-line.cur { background: var(--color-widget-background); }
 .ck-line.cur { box-shadow: inset 2px 0 0 var(--color-text-highlight); }
-.ck-big { font-size: 34px; line-height: 1; font-weight: 500; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+/* start, not stretch, so cockpit.js can measure the number's own width */
+.ck-big { justify-self: start; font-size: 34px; line-height: 1; font-weight: 500; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
 .ck-say b { display: block; font-weight: 500; }
 .ck-say span { color: var(--color-text-base); font-size: 13px; }
 .ck-row.hot .ck-big { color: var(--color-negative); }
@@ -115,7 +116,7 @@
     .ck-search input { font-size: 16px; }
     .ck-search kbd { display: none; }
     .ck-apps { grid-template-columns: repeat(4, 1fr); }
-    .ck-line { grid-template-columns: 64px minmax(0, 1fr); }
+    .ck-line { grid-template-columns: var(--ck-num, 64px) minmax(0, 1fr); }
     .ck-end { display: none; }
     .ck-big { font-size: 28px; }
     .ck-drawer { padding-left: 0; }

@@ -259,8 +259,17 @@ document.addEventListener('keydown', (event) => {
     }
 });
 
+// The number column fits the widest number ("$12,480"), the same for every row so the labels line up
+function fitNumbers() {
+    const box = root();
+    if (!box) return;
+    const widest = Math.max(64, ...[...box.querySelectorAll('.ck-big')].map((big) => Math.ceil(big.getBoundingClientRect().width)));
+    if (box.style.getPropertyValue('--ck-num') !== `${widest}px`) box.style.setProperty('--ck-num', `${widest}px`);
+}
+
 new MutationObserver(() => {
     if (!root()) return;
+    fitNumbers();
     // A widget update can rebuild the box, which would lose what was being typed
     const box = document.getElementById('ck-q');
     if (box && rawTyped && !box.value) {
@@ -278,6 +287,10 @@ new MutationObserver(() => {
 }).observe(document.documentElement, { childList: true, subtree: true });
 
 tickClock();
+fitNumbers();
+document.fonts.ready.then(fitNumbers);
+// Under 860 px the numbers are smaller
+window.addEventListener('resize', fitNumbers);
 setInterval(tickClock, 15000);
 loadSky();
 setInterval(loadSky, SKY_EVERY);

@@ -349,12 +349,23 @@ function buildWeek(root, data) {
     nodes.push(element('div', 'cw-corner cw-corner-allday'));
     allDay.forEach((list, i) => {
         const cell = element('div', 'cw-allday' + (dayKey(days[i]) === today ? ' today' : ''));
-        list.forEach((event) => {
+        // Two chips, then "+N" beside the second one, which opens the day in the list
+        const chips = list.map((event) => {
             const chip = opener('button', `cw-chip cal-c${event.color}${event.holiday ? ' hol' : ''}${event.task ? ' task' : ''}`, event);
             chip.textContent = event.name;
             chip.title = `${event.name}, ${event.calendars.join(', ')}`;
-            cell.append(chip);
+            return chip;
         });
+        if (chips.length > 2) {
+            const more = element('button', 'cw-more', `+${chips.length - 2}`);
+            more.type = 'button';
+            more.dataset.day = dayKey(days[i]);
+            more.setAttribute('aria-label', `${chips.length - 2} more on ${days[i].toLocaleDateString(undefined, { weekday: 'long' })}`);
+            const row = element('div', 'cw-allrow');
+            row.append(chips[1], more);
+            chips.slice(2).forEach((chip) => { chip.hidden = true; });
+            cell.append(chips[0], row, ...chips.slice(2));
+        } else cell.append(...chips);
         nodes.push(cell);
     });
 
@@ -372,7 +383,9 @@ function buildWeek(root, data) {
         // Bands first, so the meetings paint over them
         [...list].sort((a, b) => Boolean(b.event.quiet) - Boolean(a.event.quiet)).forEach((item) => {
             const { event } = item;
-            const flags = [event.quiet && 'band', event.tentative && 'tent', event.changed && 'moved', item.clash && 'clash', item.to - item.from < 45 && 'short'].filter(Boolean).join(' ');
+            // Name only under 30 minutes, name and start under an hour, no place under 90
+            const length = item.to - item.from;
+            const flags = [event.quiet && 'band', event.tentative && 'tent', event.changed && 'moved', item.clash && 'clash', length < 60 && 'short'].filter(Boolean).join(' ');
             const block = opener('button', `cw-event cal-c${event.color} ${flags}`, event);
             block.style.top = `${((item.from - first) / span) * 100}%`;
             block.style.height = `${((item.to - item.from) / span) * 100}%`;
@@ -383,10 +396,13 @@ function buildWeek(root, data) {
                 .filter(Boolean).join('\n');
             const name = element('b', '', event.name);
             name.dir = 'auto';
-            // A short block only has room for the name and when it starts
-            const time = element('span', 'cw-time', item.to - item.from < 45 ? clock(item.start) : `${clock(item.start)} - ${clock(item.end)}`);
-            if (event.link) time.prepend(videoMark());
-            block.append(name, time, element('span', 'cw-where', event.location && !/^https?:/i.test(event.location) ? event.location : event.calendars.join(', ')));
+            block.append(name);
+            if (length >= 30) {
+                const time = element('span', 'cw-time', length < 60 ? clock(item.start) : `${clock(item.start)} - ${clock(item.end)}`);
+                if (event.link) time.prepend(videoMark());
+                block.append(time);
+            } else if (event.link) name.prepend(videoMark());
+            if (length >= 90) block.append(element('span', 'cw-where', event.location && !/^https?:/i.test(event.location) ? event.location : event.calendars.join(', ')));
             column.append(block);
         });
         if (isToday) {
@@ -402,25 +418,37 @@ function buildWeek(root, data) {
     grid.dataset.span = span;
     grid.replaceChildren(...nodes);
     watchHead(grid);
-    scrollWeek(root, grid, first, span);
+    scrollWeek(root, grid, first, span, data);
     if (checked?.root === root) drawTimeCheck(grid, root, checked.start);
+}
+
+// Once the day's last meeting is over, the hour before the next one this week (7 AM if none)
+function nextMorning(data, now) {
+    const today = data.keys.indexOf(dayKey(now));
+    const meetings = (list) => list.filter((item) => !item.event.quiet);
+    const todays = meetings(data.timed[today] || []);
+    if (!todays.length || todays.some((item) => item.end > now)) return null;
+    const next = data.timed.slice(today + 1).map(meetings).find((list) => list.length);
+    return next ? Math.max(0, next[0].from - 60) : 7 * 60;
 }
 
 // Once per page and week shown, so rebuilds at each meeting boundary keep where Dor scrolled:
 // a third of the box above now on today's week, 7 AM on other weeks
 const scrolledWeeks = new WeakMap();
-function scrollWeek(root, grid, first, span) {
+function scrollWeek(root, grid, first, span, data) {
     const box = root.querySelector('[data-cal-week-wrap]');
     if (!box || box.hidden || scrolledWeeks.get(root) === weekOffset) return;
     scrolledWeeks.set(root, weekOffset);
+    const now = new Date();
     const line = grid.querySelector('.cw-now');
     const column = grid.querySelector('.cw-day');
     if (!column) return;
-    const minute = line ? minutesOf(new Date()) : 7 * 60;
+    const morning = line ? nextMorning(data, now) : 7 * 60;
+    const minute = morning ?? minutesOf(now);
     const top = column.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
     const head = (grid.querySelector('.cw-head')?.offsetHeight || 0) + (grid.querySelector('.cw-corner-allday')?.offsetHeight || 0);
     const y = top + ((minute - first) / span) * column.offsetHeight;
-    box.scrollTop = Math.max(0, y - head - (line ? (box.clientHeight - head) / 3 : 12));
+    box.scrollTop = Math.max(0, y - head - (morning === null ? (box.clientHeight - head) / 3 : 12));
 }
 
 // The hour column only fits the digits, so AM and PM go
@@ -874,6 +902,32 @@ function paintWeek(root) {
     }
 }
 
+// "+N" on the all-day row opens that day in the list; a day the list does not reach (earlier
+// this week, or past its last day) shows all its chips in place instead
+document.addEventListener('click', (click) => {
+    const more = click.target.closest('.cw-more[data-day]');
+    if (!more) return;
+    const root = more.closest('[data-cal-root]');
+    const days = viewDays(root, 'list', new Date()).map(dayKey);
+    if (!days.includes(more.dataset.day)) {
+        const cell = more.closest('.cw-allday');
+        const hidden = [...cell.querySelectorAll('.cw-chip[hidden]')];
+        hidden.forEach((chip) => { chip.hidden = false; });
+        more.remove();
+        hidden[0]?.focus();
+        return;
+    }
+    try {
+        localStorage.setItem(VIEW, 'list');
+    } catch {
+        // The choice then lasts until reload
+    }
+    paint();
+    const head = root.querySelector(`.cw-lday[data-day="${more.dataset.day}"]`);
+    head?.scrollIntoView({ block: 'start' });
+    head?.nextElementSibling?.focus?.();
+});
+
 document.addEventListener('click', (click) => {
     const step = click.target.closest('[data-cal-week-step]');
     if (step) {
@@ -1259,15 +1313,9 @@ function openDetails(event, root) {
         dialog.dataset.start = event.start;
         dialog.dataset.end = event.end;
         nodes.push(left);
-
-        const rows = zoneRows(root, start, end);
-        if (rows.childNodes.length) nodes.push(rows);
     }
 
-    const cals = element('div', `cal-dcals cal-c${event.color}`);
-    cals.append(element('i'), event.calendars.join(', '));
-    nodes.push(cals);
-
+    // Join first, under the date, so it is the first stop after Close
     if (event.link || event.open) {
         const actions = element('div', 'cal-dactions');
         if (event.link) {
@@ -1290,6 +1338,14 @@ function openDetails(event, root) {
             nodes.push(dial);
         }
     }
+
+    if (start) {
+        const rows = zoneRows(root, start, end);
+        if (rows.childNodes.length) nodes.push(rows);
+    }
+    const cals = element('div', `cal-dcals cal-c${event.color}`);
+    cals.append(element('i'), event.calendars.join(', '));
+    nodes.push(cals);
 
     if (event.location && event.location !== event.link) {
         const where = element('div');
@@ -1335,15 +1391,16 @@ function openDetails(event, root) {
         }
         const minutes = parseList(root?.dataset.calRemind);
         let reminder;
-        if (!minutes.length) reminder = 'No reminders set up';
-        else if (event.quiet) reminder = 'No reminders for this calendar';
+        // A quiet calendar never reminds, which the band already says
+        if (event.quiet) reminder = '';
+        else if (!minutes.length) reminder = 'No reminders set up';
         else if (!('Notification' in window)) reminder = 'This browser cannot show reminders';
         else if (Notification.permission !== 'granted') reminder = 'Reminders are off in this browser';
         else {
             const all = [...new Set([...minutes, ...(event.reminders || [])])].sort((a, b) => b - a);
             reminder = `Reminder ${all.join(', ').replace(/, (\d+)$/, ' and $1')} min before`;
         }
-        nodes.push(element('div', 'cal-dremind', reminder));
+        if (reminder) nodes.push(element('div', 'cal-dremind', reminder));
     }
 
     if (event.notes) {

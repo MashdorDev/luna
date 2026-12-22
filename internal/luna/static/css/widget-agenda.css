@@ -91,10 +91,16 @@
 .cw-head span { font-size: 16px; color: var(--color-text-base); }
 .cw-head.today b, .cw-head.today span { color: var(--color-primary); }
 .cw-allday { border-left: 1px solid var(--color-separator); padding: 2px 3px 6px; display: flex; flex-direction: column; gap: 2px; min-height: 8px; }
-/* Tasks and all-day events stay in view under the day names; a long list scrolls in its own cell */
+/* Tasks and all-day events stay in view under the day names; a day opened in place scrolls in its own cell */
 .cw-allday, .cw-corner-allday { position: sticky; top: var(--cw-head, 0px); z-index: 4; background: var(--color-widget-background); border-bottom: 1px solid var(--color-separator); }
 .cw-allday { max-height: 112px; overflow-y: auto; scrollbar-width: thin; }
-.cw-allday > .cw-chip { flex-shrink: 0; }
+.cw-allday > .cw-chip, .cw-allrow { flex-shrink: 0; }
+.cw-allday > .cw-chip[hidden] { display: none; }
+.cw-allrow { display: flex; gap: 2px; min-width: 0; }
+.cw-allrow .cw-chip { flex: 1 1 auto; min-width: 0; }
+.cw-more { flex: none; min-width: 24px; padding: 1px 5px; border: 1px solid var(--color-separator); border-radius: 3px; background: none; font: inherit; color: var(--color-text-base); cursor: pointer; font-variant-numeric: tabular-nums; }
+.cw-more:focus-visible { outline: 2px solid var(--color-primary); outline-offset: -2px; }
+.cw-more:hover { color: var(--color-text-highlight); border-color: var(--color-text-subdue); }
 .cw-allday.today { background: color-mix(in srgb, var(--color-primary) 5%, var(--color-widget-background)); }
 .cw-chip { font: inherit; text-align: start; cursor: pointer; border-top: 0; border-right: 0; border-bottom: 0; padding: 1px 6px; border-radius: 3px; background: color-mix(in srgb, var(--cal) 22%, transparent); border-left: 3px solid var(--cal); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--color-text-highlight); }
 .cw-chip.hol { background: none; color: var(--color-text-subdue); }

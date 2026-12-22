@@ -11,21 +11,24 @@
             <button type="button" data-cal-view="week">Week</button><button type="button" data-cal-view="list">List</button>
         </div>
     </div>
-    <div class="cw-clockbar" data-cal-clockbar hidden>
+    <div class="cw-clockbar" data-cal-clockbar>
         <div class="cw-clocks" data-cal-clocks></div>
         <button type="button" class="cal-dbtn cw-clock-now" data-cal-clock-now hidden>Now</button>
-        <div class="cw-views cw-clockstyles" role="group" aria-label="Clock style">
-            <button type="button" data-cal-clock-style="faces">Faces</button><button type="button" data-cal-clock-style="cards">Cards</button><button type="button" data-cal-clock-style="timeline">Timeline</button>
-        </div>
+        <button type="button" class="cw-compare" data-cal-compare aria-pressed="false" title="Each zone's day side by side">Compare</button>
+        <details class="cw-cals">
+            <summary>Calendars <span data-cal-count></span></summary>
+            <div class="cw-legend">
+                {{ range .Calendar.Calendars }}
+                <label class="cal-c{{ .Color }}"><input type="checkbox" data-cal-toggle="{{ .Name }}"><i></i>{{ .Name }}</label>
+                {{ end }}
+                <div class="cw-legend-foot">
+                    {{ if .Calendar.CanConnect }}<a class="cw-add" href="api/calendar/connect" title="Sign in to a Google account and pick calendars">+ Add calendar</a>{{ end }}
+                    <button type="button" class="cal-bell" data-cal-notify hidden></button>
+                </div>
+            </div>
+        </details>
     </div>
-    <div class="cw-legend">
-        {{ range .Calendar.Calendars }}
-        <label class="cal-c{{ .Color }}"><input type="checkbox" data-cal-toggle="{{ .Name }}"><i></i>{{ .Name }}</label>
-        {{ end }}
-        {{ if .Calendar.CanConnect }}<a class="cw-add" href="api/calendar/connect" title="Sign in to a Google account and pick calendars">+ Add calendar</a>{{ end }}
-        <button type="button" class="cal-bell" data-cal-notify hidden></button>
-        <span class="cw-zone" data-cal-zone hidden></span>
-    </div>
+    <span class="cw-zone" data-cal-zone hidden></span>
     <div class="cw-scroll" data-cal-week-wrap><div class="cw-grid" data-cal-grid></div></div>
     <div class="cw-list" data-cal-list hidden></div>
 </div>

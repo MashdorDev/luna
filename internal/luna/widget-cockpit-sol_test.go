@@ -68,6 +68,17 @@ func TestCockpitSolOverdueIsRed(t *testing.T) {
 	}
 }
 
+func TestCockpitSolOverdueWithNoDigestIsRed(t *testing.T) {
+	server := solServer(t, `{"n8n":"up","overdue":true,"dueSlot":"2026-12-22T08:00:00.000-07:00","lastDigest":null,"digests":[]}`)
+	rows, err := solWidget(server.URL).fetchSol(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Tone != "hot" || rows[0].Sub != "The 08:00 digest did not run" {
+		t.Fatalf("got %+v", rows)
+	}
+}
+
 func TestCockpitSolDownFails(t *testing.T) {
 	server := solServer(t, `{"n8n":"down"}`)
 	if _, err := solWidget(server.URL).fetchSol(time.Now()); err == nil {

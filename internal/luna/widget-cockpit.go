@@ -480,7 +480,14 @@ func (widget *cockpitWidget) fetchSol(now time.Time) ([]cockpitRow, error) {
 		return nil, errors.New("n8n is not up")
 	}
 	last := status.Get("lastDigest")
-	if !last.Exists() {
+	missed := "The digest did not run"
+	if due, err := time.Parse(time.RFC3339, status.Get("dueSlot").String()); err == nil {
+		missed = fmt.Sprintf("The %s digest did not run", due.Format("15:04"))
+	}
+	if !last.IsObject() {
+		if status.Get("overdue").Bool() {
+			return []cockpitRow{{Kind: "reply", Group: "sol", Tone: "hot", Big: "0", Label: "digests from Sol", Sub: missed}}, nil
+		}
 		return nil, nil
 	}
 	at, err := time.Parse(time.RFC3339, last.Get("at").String())
@@ -521,10 +528,7 @@ func (widget *cockpitWidget) fetchSol(now time.Time) ([]cockpitRow, error) {
 	// good digest from yesterday no longer reads as healthy.
 	if status.Get("overdue").Bool() {
 		row.Tone = "hot"
-		row.Sub = fmt.Sprintf("No digest since the one %s ago", cockpitAge(now.Sub(at)))
-		if due, err := time.Parse(time.RFC3339, status.Get("dueSlot").String()); err == nil {
-			row.Sub = fmt.Sprintf("The %s digest did not run, last one %s ago", due.Format("15:04"), cockpitAge(now.Sub(at)))
-		}
+		row.Sub = fmt.Sprintf("%s, last one %s ago", missed, cockpitAge(now.Sub(at)))
 	}
 	return []cockpitRow{row}, nil
 }

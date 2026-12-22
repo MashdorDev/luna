@@ -78,8 +78,8 @@
 .ck-zones { margin-top: 12px; font-size: 13px; color: var(--color-text-subdue); }
 .ck-zones > span { display: flex; justify-content: space-between; padding: 1.5px 0; }
 .ck-zones b { font-weight: 400; color: var(--color-text-base); font-variant-numeric: tabular-nums; }
-.ck-side section { border-top: 1px solid var(--color-separator); padding-top: 14px; margin-top: 18px; }
-.ck-cap { font-size: 13px; color: var(--color-text-subdue); margin-bottom: 6px; }
+.ck-side section { padding-top: 14px; margin-top: 18px; }
+.ck-cap { font-size: 13px; font-weight: 500; color: var(--color-text-subdue); margin-bottom: 6px; padding-bottom: 4px; border-bottom: 1px solid var(--color-separator); }
 .ck-sub { color: var(--color-text-base); font-size: 13px; }
 .ck-val { font-size: 26px; font-weight: 500; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
 .ck-val small { margin-left: 2px; font-size: 15px; font-weight: 400; letter-spacing: 0; color: var(--color-text-base); }
@@ -102,7 +102,7 @@
 :root { --ck-warn: hsl(39, 78%, 58%); }
 :root[data-scheme="light"] { --ck-warn: hsl(39, 90%, 34%); }
 
-@media (max-width: 860px) {
+@media (max-width: 1190px) {
     .cockpit { grid-template-columns: 1fr; gap: 20px; }
     /* Clock and sites line on top, then the board, then agenda, hours and markets */
     .ck-side { display: contents; }

@@ -143,6 +143,10 @@
         bottom: var(--mobile-navigation-height);
     }
 
+    .widget-group-title, .expand-toggle-button {
+        min-height: 44px;
+    }
+
     .cards-grid + .expand-toggle-button.container-expanded {
         /* hides content that peeks through the rounded borders of the mobile navigation */
         box-shadow: 0 var(--border-radius) 0 0 var(--color-background);

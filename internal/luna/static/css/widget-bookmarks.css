@@ -24,6 +24,11 @@
     flex-shrink: 0;
 }
 
+/* dark logos (Unraid, Wealthsimple) vanish on the dark chip; auto-inverted icons keep it */
+:root:not([data-scheme=light]) .bookmarks-icon-container:not(:has(.flat-icon)) {
+    background-color: var(--color-text-highlight);
+}
+
 .bookmarks-icon {
     width: 20px;
     height: 20px;

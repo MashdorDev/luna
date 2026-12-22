@@ -24,7 +24,9 @@ func cockpitTicketItem(key, title, state, url, due string) cockpitItem {
 	return cockpitItem{Title: key + " " + title, Tag: state, Prefix: state, URL: url, Due: due}
 }
 
-// In progress first, then to do, each by due date with undated last; backlog only counts
+// In progress first, then to do, each by due date with undated last; backlog only counts.
+// A project with nothing to do or in progress has no row: there is nothing to open.
+// Overdue tickets put the row in Needs you and take the big number.
 func cockpitTicketRow(group, label string, tickets []cockpitTicket, now time.Time) *cockpitRow {
 	var doing, todo []cockpitItem
 	backlog, overdue := 0, 0
@@ -51,7 +53,7 @@ func cockpitTicketRow(group, label string, tickets []cockpitTicket, now time.Tim
 			todo = append(todo, item)
 		}
 	}
-	if len(doing)+len(todo) == 0 && backlog == 0 {
+	if len(doing)+len(todo) == 0 {
 		return nil
 	}
 	byDue := func(a, b cockpitItem) int {
@@ -66,12 +68,14 @@ func cockpitTicketRow(group, label string, tickets []cockpitTicket, now time.Tim
 	slices.SortStableFunc(doing, byDue)
 	slices.SortStableFunc(todo, byDue)
 
-	sub := fmt.Sprintf("%d in progress", len(doing))
+	big, tone := len(doing), ""
+	sub := fmt.Sprintf("%d in progress, %d to do", len(doing), len(todo))
 	if overdue > 0 {
-		sub += fmt.Sprintf(", %d overdue", overdue)
+		big, tone = overdue, "warn"
+		sub = fmt.Sprintf("%d overdue, %s", overdue, sub)
 	}
 	return &cockpitRow{
-		Kind: "iss", Group: group, Big: strconv.Itoa(len(doing) + len(todo)), Label: label + " issues active", Sub: sub, Hint: "See issues",
+		Kind: "iss", Group: group, Tone: tone, Big: strconv.Itoa(big), Label: label, Sub: sub, Hint: "See issues",
 		Note: "next", Noted: nextDate,
 		Items: append(doing, todo...),
 		Stack: []cockpitSegment{

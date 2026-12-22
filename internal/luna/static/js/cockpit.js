@@ -289,9 +289,9 @@ new MutationObserver(() => {
 tickClock();
 fitNumbers();
 document.fonts.ready.then(fitNumbers);
-// Under 860 px the numbers are smaller
+// Under 1190 px the numbers are smaller
 window.addEventListener('resize', fitNumbers);
 setInterval(tickClock, 15000);
 loadSky();
 setInterval(loadSky, SKY_EVERY);
-if (window.matchMedia('(min-width: 861px)').matches) document.getElementById('ck-q')?.focus();
+if (window.matchMedia('(min-width: 1191px)').matches) document.getElementById('ck-q')?.focus();

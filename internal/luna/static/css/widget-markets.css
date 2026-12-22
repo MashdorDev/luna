@@ -11,3 +11,83 @@
 .market-values {
     min-width: 8rem;
 }
+
+.market-values {
+    font-variant-numeric: tabular-nums;
+}
+
+.market-change-big {
+    font-weight: 600;
+}
+
+/* Opt-in layout for a page of several markets widgets (css-class: markets-board) */
+.markets-board .widget-header h2 {
+    color: var(--color-text-highlight);
+    font-weight: 500;
+}
+
+/* Every group on the same 4 tracks, so sparklines line up from one group to the next.
+   The container check keeps a board in a narrow column on its own layout. */
+@media (min-width: 1360px) {
+    @container widget (min-width: 850px) {
+        .widget.markets-board .dynamic-columns {
+            --columns-per-row: 4;
+        }
+
+        .widget.markets-board .dynamic-columns > * {
+            border-left: 1px solid var(--color-separator);
+            padding-left: var(--widget-content-horizontal-padding);
+        }
+
+        .widget.markets-board .dynamic-columns > :nth-child(4n+1) {
+            border-left: none;
+            padding-left: 0;
+        }
+    }
+}
+
+/* One line per quote: logo, symbol, sparkline, price, change */
+@container widget (max-width: 599px) {
+    .markets-board .market-row {
+        gap: 0.8rem;
+    }
+
+    .markets-board .ticker-icon {
+        width: 16px;
+        height: 16px;
+    }
+
+    .markets-board .market-label {
+        flex: 1 1 auto;
+    }
+
+    .markets-board .market-symbol {
+        font-size: var(--font-size-h4);
+    }
+
+    .markets-board .market-name {
+        display: none;
+    }
+
+    .markets-board a.market-chart {
+        width: 44px;
+    }
+
+    .markets-board .market-values {
+        display: flex;
+        flex-direction: row-reverse;
+        align-items: baseline;
+        gap: 1rem;
+        min-width: 0;
+    }
+
+    .markets-board .market-change {
+        font-size: var(--font-size-h4);
+        min-width: 7ch;
+    }
+
+    /* Fixed width keeps the sparklines in one column */
+    .markets-board .market-price {
+        min-width: 9ch;
+    }
+}

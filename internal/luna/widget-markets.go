@@ -97,6 +97,33 @@ type market struct {
 	SvgChartPoints string
 }
 
+// ChangeText is the percent change as shown, with no sign on a move that
+// rounds to zero so a flat quote does not read as "+0.00" or "-0.00".
+func (m market) ChangeText() string {
+	rounded := math.Round(m.PercentChange*100) / 100
+	if rounded == 0 {
+		return "0.00"
+	}
+	return fmt.Sprintf("%+.2f", rounded)
+}
+
+// ChangeDirection is 1, -1 or 0 by the change as shown, for its color.
+func (m market) ChangeDirection() int {
+	rounded := math.Round(m.PercentChange*100) / 100
+	switch {
+	case rounded > 0:
+		return 1
+	case rounded < 0:
+		return -1
+	}
+	return 0
+}
+
+// IsBigMove marks a move of 2 percent or more either way.
+func (m market) IsBigMove() bool {
+	return math.Abs(math.Round(m.PercentChange*100)/100) >= 2
+}
+
 type marketList []market
 
 func (t marketList) sortByAbsChange() {

@@ -6,7 +6,7 @@
     {{- range .Restarts }}
     <li class="flex justify-between items-center gap-15">
         <div class="color-highlight">{{ .Name }}</div>
-        <div class="color-negative">restarted {{ if eq .Count 1 }}once{{ else }}{{ .Count }} times{{ end }}, <span {{ dynamicRelativeTimeAttrs .Last }}></span> ago</div>
+        <div class="color-warn">restarted {{ if eq .Count 1 }}once{{ else }}{{ .Count }} times{{ end }}, <span {{ dynamicRelativeTimeAttrs .Last }}></span> ago</div>
     </li>
     {{- end }}
 </ul>

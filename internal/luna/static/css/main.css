@@ -28,6 +28,7 @@
     --color-primary: hsl(43, 50%, 70%);
     --color-positive: var(--color-primary);
     --color-negative: hsl(0, 70%, 70%);
+    --color-warn: hsl(39, 78%, 58%);
     --color-background: hsl(var(--bghs), var(--bgl));
     --color-widget-background-hsl-values: var(--bghs), calc(var(--bgl) + 1%);
     --color-widget-background: hsl(var(--color-widget-background-hsl-values));

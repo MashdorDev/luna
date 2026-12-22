@@ -99,8 +99,7 @@
 .ck-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--color-positive); }
 .ck-sitesline.down .ck-dot { background: var(--color-negative); }
 
-:root { --ck-warn: hsl(39, 78%, 58%); }
-:root[data-scheme="light"] { --ck-warn: hsl(39, 90%, 34%); }
+:root { --ck-warn: var(--color-warn); }
 
 @media (max-width: 1190px) {
     .cockpit { grid-template-columns: 1fr; gap: 20px; }

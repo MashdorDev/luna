@@ -489,6 +489,7 @@ details[open] .summary::after {
 .color-base { color: var(--color-text-base); }
 .color-subdue { color: var(--color-text-subdue); }
 .color-negative { color: var(--color-negative); }
+.color-warn { color: var(--color-warn); }
 .color-positive { color: var(--color-positive); }
 .color-primary { color: var(--color-primary); }
 
@@ -634,4 +635,16 @@ details[open] .summary::after {
 
 @media (max-width: 1190px) {
     .size-base-on-mobile { font-size: var(--font-size-base); }
+}
+
+.disclosure > summary {
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+    cursor: pointer;
+    list-style: none;
+}
+
+.disclosure > summary::-webkit-details-marker {
+    display: none;
 }

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"html/template"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -962,6 +963,22 @@ func (widget *cockpitWidget) invoiceCompany(index int) (cockpitCompany, error) {
 	return company, nil
 }
 
+var cockpitCurrencySigns = map[string]string{"USD": "$", "CAD": "CA$", "EUR": "€", "GBP": "£", "ILS": "₪"}
+
+// "$3,275" for the currencies Dor bills in, "MXN 3,275" for the rest
+func cockpitMoney(code string, value float64) string {
+	minus := ""
+	// adding 0 turns a rounded -0 into 0, which would print as "-0"
+	value = math.Round(value) + 0
+	if value < 0 {
+		minus, value = "-", -value
+	}
+	if sign, ok := cockpitCurrencySigns[code]; ok {
+		return minus + sign + intl.Sprintf("%.0f", value)
+	}
+	return minus + code + " " + intl.Sprintf("%.0f", value)
+}
+
 func (widget *cockpitWidget) fetchInvoices(index int, now time.Time) ([]cockpitRow, error) {
 	source := widget.Invoices[index]
 	company, err := widget.invoiceCompany(index)
@@ -1017,6 +1034,12 @@ func (widget *cockpitWidget) fetchInvoices(index int, now time.Time) ([]cockpitR
 	}
 	mainCode := company.Codes[mainID]
 	counted := func(invoice gjson.Result) bool { return currencyOf(invoice) == mainID }
+	amount := func(invoice gjson.Result, value float64) string {
+		if counted(invoice) {
+			return cockpitMoney(mainCode, value)
+		}
+		return intl.Sprintf("%.0f", value) + " other currency"
+	}
 
 	for _, invoice := range unpaid.Get("data").Array() {
 		balance := invoice.Get("balance").Float()
@@ -1024,10 +1047,6 @@ func (widget *cockpitWidget) fetchInvoices(index int, now time.Time) ([]cockpitR
 		days := 0
 		if err == nil {
 			days = cockpitDaysBetween(due, now)
-		}
-		suffix := ""
-		if !counted(invoice) {
-			suffix = " other currency"
 		}
 		if err == nil && days > 0 {
 			if counted(invoice) {
@@ -1041,7 +1060,7 @@ func (widget *cockpitWidget) fetchInvoices(index int, now time.Time) ([]cockpitR
 			}
 			clients[invoice.Get("client.display_name").String()] = true
 			lateItems = append(lateItems, cockpitItem{
-				Title: label(invoice), Tag: intl.Sprintf("%.0f", balance) + suffix, Prefix: intl.Sprintf("%.0f", balance) + suffix,
+				Title: label(invoice), Tag: amount(invoice, balance), Prefix: amount(invoice, balance),
 				Due: invoice.Get("due_date").String(), URL: link(invoice.Get("id").String()), Tone: "hot",
 			})
 			continue
@@ -1051,16 +1070,15 @@ func (widget *cockpitWidget) fetchInvoices(index int, now time.Time) ([]cockpitR
 		} else {
 			owedOther++
 		}
-		tag := intl.Sprintf("%.0f", balance) + suffix
+		tag := amount(invoice, balance)
 		owedItems = append(owedItems, cockpitItem{Title: label(invoice), Tag: tag, Prefix: tag, Due: ternary(err == nil, invoice.Get("due_date").String(), ""), URL: link(invoice.Get("id").String())})
 	}
 	for _, invoice := range drafts.Get("data").Array() {
-		tag := intl.Sprintf("%.0f", invoice.Get("amount").Float())
+		tag := amount(invoice, invoice.Get("amount").Float())
 		if counted(invoice) {
 			draftTotal += invoice.Get("amount").Float()
 		} else {
 			draftOther++
-			tag += " other currency"
 		}
 		draftItems = append(draftItems, cockpitItem{Title: label(invoice), Tag: tag, URL: link(invoice.Get("id").String())})
 	}
@@ -1079,7 +1097,7 @@ func (widget *cockpitWidget) fetchInvoices(index int, now time.Time) ([]cockpitR
 		if truncated {
 			sub = "Over 100 unpaid, total too low"
 		}
-		big, what := intl.Sprintf("%.0f", lateTotal), mainCode+" late from "+from
+		big, what := cockpitMoney(mainCode, lateTotal), "overdue, "+from
 		if lateOther == len(lateItems) {
 			big, what = strconv.Itoa(lateOther), pluralWord(lateOther, "invoice", "invoices")+" late from "+from
 		} else if lateOther > 0 {
@@ -1098,7 +1116,7 @@ func (widget *cockpitWidget) fetchInvoices(index int, now time.Time) ([]cockpitR
 		if truncated {
 			sub += ", over 100 unpaid, total too low"
 		}
-		big, what := intl.Sprintf("%.0f", owedTotal), mainCode+" not due yet"
+		big, what := cockpitMoney(mainCode, owedTotal), "not due yet"
 		if owedOther == len(owedItems) {
 			big, what = strconv.Itoa(owedOther), pluralWord(owedOther, "invoice", "invoices")+" not due yet"
 		}
@@ -1112,7 +1130,7 @@ func (widget *cockpitWidget) fetchInvoices(index int, now time.Time) ([]cockpitR
 		if draftOther > 0 {
 			sub += otherNote
 		}
-		big, what := intl.Sprintf("%.0f", draftTotal), mainCode+" in draft"
+		big, what := cockpitMoney(mainCode, draftTotal), "in draft"
 		if draftOther == len(draftItems) {
 			big, what = strconv.Itoa(draftOther), pluralWord(draftOther, "draft", "drafts")+" in other currencies"
 		}

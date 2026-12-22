@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -25,6 +26,8 @@ type dockerContainersWidget struct {
 	FormatContainerNames bool                         `yaml:"format-container-names"`
 	Containers           dockerContainerList          `yaml:"-"`
 	Total                int                          `yaml:"-"`
+	Running              int                          `yaml:"-"`
+	Stopped              []string                     `yaml:"-"`
 	Restarts             []containerRestart           `yaml:"-"`
 	LabelOverrides       map[string]map[string]string `yaml:"containers"`
 }
@@ -64,12 +67,15 @@ func (widget *dockerContainersWidget) update(ctx context.Context) {
 	widget.Restarts = restarts
 	containers.sortByStateIconThenTitle()
 	total := containers.count()
+	stopped := containers.stopped()
 	if widget.ShowFailingOnly {
 		containers = containers.failing()
 	}
 
 	widget.Containers = containers
 	widget.Total = total
+	widget.Stopped = stopped
+	widget.Running = total - len(stopped)
 }
 
 func (widget *dockerContainersWidget) Render() template.HTML {
@@ -86,6 +92,8 @@ const (
 	dockerContainerLabelID          = "luna.id"
 	dockerContainerLabelParent      = "luna.parent"
 	dockerContainerLabelCategory    = "luna.category"
+	// Overrides the exit code: "true" marks any exit as intentional, "false" any exit as a fault
+	dockerContainerLabelExpectedStopped = "luna.expected-stopped"
 )
 
 const (
@@ -93,13 +101,16 @@ const (
 	dockerContainerStateIconPaused = "paused"
 	dockerContainerStateIconWarn   = "warn"
 	dockerContainerStateIconOther  = "other"
+	// Exited on purpose, so it is neither running nor failing
+	dockerContainerStateIconStopped = "stopped"
 )
 
 var dockerContainerStateIconPriorities = map[string]int{
-	dockerContainerStateIconWarn:   0,
-	dockerContainerStateIconOther:  1,
-	dockerContainerStateIconPaused: 2,
-	dockerContainerStateIconOK:     3,
+	dockerContainerStateIconWarn:    0,
+	dockerContainerStateIconOther:   1,
+	dockerContainerStateIconPaused:  2,
+	dockerContainerStateIconOK:      3,
+	dockerContainerStateIconStopped: 4,
 }
 
 type dockerContainerJsonResponse struct {
@@ -151,11 +162,22 @@ func (containers dockerContainerList) failing() dockerContainerList {
 		if len(container.Children.failing()) > 0 {
 			container.StateIcon = dockerContainerStateIconWarn
 		}
-		if container.StateIcon != dockerContainerStateIconOK {
+		if container.StateIcon != dockerContainerStateIconOK && container.StateIcon != dockerContainerStateIconStopped {
 			failing = append(failing, container)
 		}
 	}
 	return failing
+}
+
+func (containers dockerContainerList) stopped() []string {
+	names := make([]string, 0)
+	for _, container := range containers {
+		if container.StateIcon == dockerContainerStateIconStopped {
+			names = append(names, container.Name)
+		}
+		names = append(names, container.Children.stopped()...)
+	}
+	return names
 }
 
 func (containers dockerContainerList) count() int {
@@ -178,7 +200,12 @@ func (containers dockerContainerList) sortByStateIconThenTitle() {
 	})
 }
 
-func dockerContainerStateToStateIcon(state, status string) string {
+// Exit codes of a container someone stopped: clean exit, SIGTERM (docker stop) and SIGKILL (stop timeout)
+var dockerContainerStoppedExitCodes = map[string]bool{"0": true, "143": true, "137": true}
+
+var dockerContainerExitCodePattern = regexp.MustCompile(`^exited \((\d+)\)`)
+
+func dockerContainerStateToStateIcon(state, status string, labels dockerContainerLabels) string {
 	switch state {
 	case "running":
 		// Docker keeps the state as running and only reports health in the status text
@@ -188,7 +215,18 @@ func dockerContainerStateToStateIcon(state, status string) string {
 		return dockerContainerStateIconOK
 	case "paused":
 		return dockerContainerStateIconPaused
-	case "exited", "unhealthy", "dead":
+	case "exited":
+		if expected := labels.getOrDefault(dockerContainerLabelExpectedStopped, ""); expected != "" {
+			if stringToBool(expected) {
+				return dockerContainerStateIconStopped
+			}
+			return dockerContainerStateIconWarn
+		}
+		if m := dockerContainerExitCodePattern.FindStringSubmatch(strings.ToLower(status)); m != nil && dockerContainerStoppedExitCodes[m[1]] {
+			return dockerContainerStateIconStopped
+		}
+		return dockerContainerStateIconWarn
+	case "unhealthy", "dead":
 		return dockerContainerStateIconWarn
 	default:
 		return dockerContainerStateIconOther
@@ -232,7 +270,7 @@ func fetchDockerContainers(
 					dc.Children = append(dc.Children, dockerContainer{
 						Name:      deriveDockerContainerName(child, formatNames),
 						StateText: child.Status,
-						StateIcon: dockerContainerStateToStateIcon(strings.ToLower(child.State), child.Status),
+						StateIcon: dockerContainerStateToStateIcon(strings.ToLower(child.State), child.Status, child.Labels),
 					})
 				}
 			}
@@ -249,7 +287,7 @@ func fetchDockerContainers(
 			}
 		}
 		if !stateIconSupersededByChild {
-			dc.StateIcon = dockerContainerStateToStateIcon(dc.State, dc.StateText)
+			dc.StateIcon = dockerContainerStateToStateIcon(dc.State, dc.StateText, container.Labels)
 		}
 
 		dockerContainers = append(dockerContainers, dc)

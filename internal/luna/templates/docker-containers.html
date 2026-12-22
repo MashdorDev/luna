@@ -50,9 +50,12 @@
         <div class="visually-hidden" aria-label="{{ .StateText }}"></div>
     </li>
     {{- else }}
-    <div class="text-center">{{ if and .ShowFailingOnly .Error }}Could not read container status{{ else if and .ShowFailingOnly .Total }}All {{ .Total }} container{{ if ne .Total 1 }}s{{ end }} running{{ else }}No containers available to show.{{ end }}</div>
+    <div class="text-center">{{ if and .ShowFailingOnly .Error }}Could not read container status{{ else if and .ShowFailingOnly .Running }}All {{ .Running }} container{{ if ne .Running 1 }}s{{ end }} running{{ else if not (and .ShowFailingOnly .Stopped) }}No containers available to show.{{ end }}</div>
     {{- end }}
 </ul>
+{{- if and .ShowFailingOnly .Stopped }}
+<div class="text-center color-subdue margin-top-10" data-popover-type="text" data-popover-position="above" data-popover-text="{{ range $i, $name := .Stopped }}{{ if $i }}, {{ end }}{{ $name }}{{ end }}">{{ len .Stopped }} stopped</div>
+{{- end }}
 {{- end }}
 
 {{- define "state-icon" }}
@@ -63,6 +66,10 @@
 {{- else if eq . "warn" }}
 <svg class="docker-container-status-icon" fill="var(--color-negative)" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" aria-hidden="true">
     <path fill-rule="evenodd" d="M8.485 2.495c.673-1.167 2.357-1.167 3.03 0l6.28 10.875c.673 1.167-.17 2.625-1.516 2.625H3.72c-1.347 0-2.189-1.458-1.515-2.625L8.485 2.495ZM10 5a.75.75 0 0 1 .75.75v3.5a.75.75 0 0 1-1.5 0v-3.5A.75.75 0 0 1 10 5Zm0 9a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z" clip-rule="evenodd" />
+</svg>
+{{- else if eq . "stopped" }}
+<svg class="docker-container-status-icon" fill="var(--color-text-subdue)" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" aria-hidden="true">
+    <path fill-rule="evenodd" d="M2 10a8 8 0 1 1 16 0 8 8 0 0 1-16 0Zm5-2.25A.75.75 0 0 1 7.75 7h4.5a.75.75 0 0 1 .75.75v4.5a.75.75 0 0 1-.75.75h-4.5a.75.75 0 0 1-.75-.75v-4.5Z" clip-rule="evenodd" />
 </svg>
 {{- else if eq . "paused" }}
 <svg class="docker-container-status-icon" fill="var(--color-text-base)" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" aria-hidden="true">

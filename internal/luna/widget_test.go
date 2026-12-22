@@ -77,9 +77,69 @@ func TestDockerContainerStateIconReadsHealthFromStatus(t *testing.T) {
 		{"restarting", "Restarting (1) 5 seconds ago", dockerContainerStateIconOther},
 	}
 	for _, c := range cases {
-		if got := dockerContainerStateToStateIcon(c.state, c.status); got != c.want {
+		if got := dockerContainerStateToStateIcon(c.state, c.status, nil); got != c.want {
 			t.Errorf("%s %q = %s, want %s", c.state, c.status, got, c.want)
 		}
+	}
+}
+
+func TestDockerContainerStateIconTreatsStopExitCodesAsStopped(t *testing.T) {
+	cases := []struct{ status, want string }{
+		{"Exited (0) 2 weeks ago", dockerContainerStateIconStopped},
+		{"Exited (143) 8 days ago", dockerContainerStateIconStopped},
+		{"Exited (137) 2 weeks ago", dockerContainerStateIconStopped},
+		{"Exited (1) 4 hours ago", dockerContainerStateIconWarn},
+		{"Exited (255) 7 days ago", dockerContainerStateIconWarn},
+		{"Exited (1430) 1 day ago", dockerContainerStateIconWarn},
+		{"exited", dockerContainerStateIconWarn},
+	}
+	for _, c := range cases {
+		if got := dockerContainerStateToStateIcon("exited", c.status, nil); got != c.want {
+			t.Errorf("%q = %s, want %s", c.status, got, c.want)
+		}
+	}
+}
+
+func TestDockerContainerExpectedStoppedLabelOverridesExitCode(t *testing.T) {
+	cases := []struct{ label, status, want string }{
+		{"true", "Exited (1) 4 hours ago", dockerContainerStateIconStopped},
+		{"yes", "Exited (255) 7 days ago", dockerContainerStateIconStopped},
+		{"false", "Exited (0) 2 weeks ago", dockerContainerStateIconWarn},
+		{"", "Exited (0) 2 weeks ago", dockerContainerStateIconStopped},
+	}
+	for _, c := range cases {
+		labels := dockerContainerLabels{dockerContainerLabelExpectedStopped: c.label}
+		if got := dockerContainerStateToStateIcon("exited", c.status, labels); got != c.want {
+			t.Errorf("label %q, %q = %s, want %s", c.label, c.status, got, c.want)
+		}
+	}
+	// A running container stays running whatever the label says
+	labels := dockerContainerLabels{dockerContainerLabelExpectedStopped: "true"}
+	if got := dockerContainerStateToStateIcon("running", "Up 3 hours", labels); got != dockerContainerStateIconOK {
+		t.Errorf("running with label = %s", got)
+	}
+}
+
+func TestDockerContainersStoppedAreNotFailingAndSortLast(t *testing.T) {
+	containers := dockerContainerList{
+		{Name: "a-stopped", StateIcon: dockerContainerStateIconStopped},
+		{Name: "up", StateIcon: dockerContainerStateIconOK},
+		{Name: "app", StateIcon: dockerContainerStateIconOK, Children: dockerContainerList{
+			{Name: "app-worker", StateIcon: dockerContainerStateIconStopped},
+		}},
+		{Name: "down", StateIcon: dockerContainerStateIconWarn},
+	}
+	containers.sortByStateIconThenTitle()
+	if containers[0].Name != "down" || containers[3].Name != "a-stopped" {
+		t.Fatalf("order = %+v", containers)
+	}
+	stopped := containers.stopped()
+	if len(stopped) != 2 || stopped[0] != "app-worker" || stopped[1] != "a-stopped" {
+		t.Fatalf("stopped = %v", stopped)
+	}
+	got := containers.failing()
+	if len(got) != 1 || got[0].Name != "down" {
+		t.Fatalf("failing = %+v", got)
 	}
 }
 

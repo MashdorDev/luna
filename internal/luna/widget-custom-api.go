@@ -153,6 +153,8 @@ func customAPIGetOptionOrDefault[T any](o customAPIOptions, key string, defaultV
 	return defaultValue
 }
 
+const defaultAcceptLanguage = "en-US,en;q=0.9"
+
 func (req *CustomAPIRequest) initialize() error {
 	if req == nil || req.URL == "" {
 		return nil
@@ -207,6 +209,12 @@ func (req *CustomAPIRequest) initialize() error {
 
 	for key, value := range req.Headers {
 		httpReq.Header.Add(key, value)
+	}
+
+	// Some APIs behind Akamai (api.nasdaq.com) reset the HTTP/2 stream when a
+	// request has no Accept-Language, which a browser always sends.
+	if httpReq.Header.Get("Accept-Language") == "" {
+		httpReq.Header.Set("Accept-Language", defaultAcceptLanguage)
 	}
 
 	req.httpRequest = httpReq

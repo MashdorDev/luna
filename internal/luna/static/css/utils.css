@@ -302,10 +302,11 @@ details[open] .summary::after {
     text-transform: uppercase;
     font-size: var(--font-size-h4);
     padding: var(--widget-content-vertical-padding) 0;
-    background: var(--color-widget-background);
+    background: none;
 }
 
 .expand-toggle-button.container-expanded {
+    background: var(--color-widget-background);
     position: sticky;
     /* -1px to hide 1px gap on chrome */
     bottom: -1px;

@@ -38,11 +38,32 @@ func TestCockpitTicketRowOrdersAndCounts(t *testing.T) {
 			t.Fatalf("got %v, want %v", titles, want)
 		}
 	}
-	if row.Big != "4" || row.Sub != "1 in progress, 1 overdue" || row.Noted != "2026-12-23" || row.Stack[2].Flex != 1 {
-		t.Fatalf("got big %s sub %q next %s backlog %v", row.Big, row.Sub, row.Noted, row.Stack[2].Flex)
+	// Overdue takes the big number and moves the row to Needs you
+	if row.Big != "1" || row.Tone != "warn" || row.Label != "X" || row.Sub != "1 overdue, 1 in progress, 3 to do" || row.Noted != "2026-12-23" || row.Stack[2].Flex != 1 {
+		t.Fatalf("got big %s tone %q label %q sub %q next %s backlog %v", row.Big, row.Tone, row.Label, row.Sub, row.Noted, row.Stack[2].Flex)
 	}
+}
+
+func TestCockpitTicketRowShowsInProgressWhenNothingIsOverdue(t *testing.T) {
+	now := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
+	row := cockpitTicketRow("iss-X", "X", []cockpitTicket{
+		{cockpitItem: cockpitItem{Title: "a"}, Started: true},
+		{cockpitItem: cockpitItem{Title: "b", Due: "2026-12-21"}, Started: true},
+		{cockpitItem: cockpitItem{Title: "c"}},
+	}, now)
+	if row == nil || row.Big != "2" || row.Tone != "" || row.Sub != "2 in progress, 1 to do" {
+		t.Fatalf("got %+v", row)
+	}
+}
+
+func TestCockpitTicketRowHidesProjectsWithNothingActive(t *testing.T) {
+	now := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
 	if cockpitTicketRow("iss-Y", "Y", nil, now) != nil {
 		t.Fatal("want no row for an empty project")
+	}
+	backlogOnly := []cockpitTicket{{cockpitItem: cockpitItem{Title: "parked", Due: "2026-01-01"}, Backlog: true}}
+	if row := cockpitTicketRow("iss-Z", "Z", backlogOnly, now); row != nil {
+		t.Fatalf("want no row for a backlog-only project, got %+v", row)
 	}
 }
 
@@ -68,7 +89,7 @@ func TestCockpitKaneoRow(t *testing.T) {
  {"id":"done","name":"Done","isFinal":true,"tasks":[{"id":"t1","number":1,"title":"Finished"}]}],
  "plannedTasks":[{"id":"t31","number":31,"title":"Mac install"}],"archivedTasks":[]}`)
 	row := cockpitKaneoRow(data, "https://todos.test", time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC))
-	if row == nil || row.Group != "kan-DOR" || row.Big != "2" || len(row.Items) != 2 {
+	if row == nil || row.Group != "kan-DOR" || row.Big != "1" || len(row.Items) != 2 {
 		t.Fatalf("got %+v", row)
 	}
 	first, second := row.Items[0], row.Items[1]
@@ -115,7 +136,7 @@ func TestCockpitLinearPages(t *testing.T) {
 	cockpitLinearServer(t, 3, &calls)
 	widget := &cockpitWidget{}
 	rows, err := widget.fetchLinear(time.Now())
-	if err != nil || calls != 3 || len(rows) != 1 || rows[0].Big != "3" || strings.Contains(rows[0].Sub, "not shown") {
+	if err != nil || calls != 3 || len(rows) != 1 || len(rows[0].Items) != 3 || strings.Contains(rows[0].Sub, "not shown") {
 		t.Fatalf("calls %d err %v rows %+v", calls, err, rows)
 	}
 }
@@ -135,7 +156,7 @@ func TestCockpitLinearKeepsPagesBeforeAFailure(t *testing.T) {
 	cockpitLinearServer(t, -3, &calls)
 	widget := &cockpitWidget{}
 	rows, err := widget.fetchLinear(time.Now())
-	if err == nil || len(rows) != 1 || rows[0].Big != "2" || !strings.HasSuffix(rows[0].Sub, ", older issues not shown") {
+	if err == nil || len(rows) != 1 || len(rows[0].Items) != 2 || !strings.HasSuffix(rows[0].Sub, ", older issues not shown") {
 		t.Fatalf("err %v rows %+v", err, rows)
 	}
 }

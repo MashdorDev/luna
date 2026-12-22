@@ -285,6 +285,10 @@ function buildSummary(root, data) {
     const now = new Date();
     // Next week's view is for planning; Now and Next stay on this week
     const next = weekOffset ? null : data.timed.flat().filter((item) => item.end > now && !item.event.quiet).sort((a, b) => a.start - b.start)[0];
+    // Now or Next gets its own first row, the thing a glance at the page is for; the meeting
+    // link sits beside it, since a link inside the button would open the details instead
+    const row = root.querySelector('[data-cal-next]');
+    const nodes = [];
     if (next) {
         const button = opener('button', 'cw-next', next.event);
         button.append(element('span', '', next.start <= now ? 'Now: ' : 'Next: '), element('b', '', next.event.name));
@@ -292,8 +296,15 @@ function buildSummary(root, data) {
         left.dataset.calNextStart = next.event.start;
         left.dataset.calNextEnd = next.event.end;
         button.append(left);
-        parts.push(button);
+        nodes.push(button);
+        if (next.event.link) {
+            const join = link('cal-dbtn cw-join', 'Join', next.event.link);
+            join.title = joinLabel(next.event.link);
+            nodes.push(join);
+        }
     }
+    row.replaceChildren(...nodes);
+    setHidden(row, !next);
     summary.replaceChildren(...parts);
 }
 
@@ -414,6 +425,8 @@ function scrollWeek(root, grid, first, span) {
 
 // The hour column only fits the digits, so AM and PM go
 const shortClock = (date) => clock(date).replace(/\s*[ap]\.?m\.?$/i, '');
+// "9:35 a.m." as "9:35am", 24-hour clocks as they are
+const compactClock = (date) => clock(date).replace(/\s*([ap])\.?\s*m\.?$/i, (_, half) => `${half.toLowerCase()}m`);
 
 function nowLine(now) {
     const line = element('div', 'cw-lnow');
@@ -428,13 +441,23 @@ function drawListCheck(root, start) {
     list?.querySelector('.cw-lcheck')?.remove();
     const head = list && !list.hidden && list.querySelector(`.cw-lday[data-day="${dayKey(start)}"]`);
     if (!head) return null;
+    const later = (node) => node.dataset.start && new Date(node.dataset.start) > start;
+    let parent = list;
     let before = head.nextElementSibling;
-    while (before && !before.classList.contains('cw-lday') && !(before.dataset.start && new Date(before.dataset.start) > start)) {
+    while (before && !before.classList.contains('cw-lday') && !later(before)) {
+        // A time among the folded meetings opens the earlier row and goes in its place there
+        const inside = before.matches('.cw-learlier') && [...before.querySelectorAll('.cw-lrow')].find(later);
+        if (inside) {
+            before.open = true;
+            parent = before;
+            before = inside;
+            break;
+        }
         before = before.nextElementSibling;
     }
     const line = element('div', 'cw-lcheck');
     line.append(element('b', '', clock(start)), zoneRows(root, start));
-    list.insertBefore(line, before);
+    parent.insertBefore(line, before);
     return line;
 }
 
@@ -442,6 +465,9 @@ function buildList(root, data) {
     const list = root.querySelector('[data-cal-list]');
     const now = new Date();
     const nodes = [];
+    // A rebuild (a meeting starting or ending) keeps the earlier row as it was left
+    const shown = list.querySelector('.cw-learlier');
+    const wasOpen = !!shown?.open && shown.dataset.day === dayKey(data.days[0]);
     data.days.forEach((day, i) => {
         const items = [...data.allDay[i].map((event) => ({ event })), ...data.timed[i]];
         const head = element('div', 'cw-lday' + (i === 0 ? ' today' : ''));
@@ -456,13 +482,20 @@ function buildList(root, data) {
             nodes.push(element('div', 'cw-lfree', 'Nothing booked'));
             return;
         }
+        // Today's finished meetings fold into a closed "5 earlier" row, so Now and what comes
+        // next lead the list instead of sitting under the morning
+        const earlier = i === 0 ? element('details', 'cw-learlier') : null;
+        if (earlier) earlier.dataset.day = dayKey(day);
+        const folded = [];
         // Today gets a line at the current time, ahead of the first meeting not started yet
         const nowAt = i === 0 ? items.findIndex(({ start }) => start && start > now) : -2;
         items.forEach(({ event, start, end, clash }, index) => {
             if (index === nowAt) nodes.push(nowLine(now));
             const row = opener('button', `cw-lrow cal-c${event.color}${event.holiday ? ' hol' : ''}${event.task ? ' task' : ''}${end && end < now ? ' past' : ''}`, event);
             if (start) row.dataset.start = start.toISOString();
-            const time = element('span', 'cw-ltime', start ?`${clock(start)} - ${clock(end)}` : event.task ? 'Due' : 'All day');
+            const time = element('span', 'cw-ltime', start ? '' : event.task ? 'Due' : 'All day');
+            // A phone shows only the start, short enough to share a line with the title
+            if (start) time.append(element('span', 'cw-lfull', `${clock(start)} - ${clock(end)}`), element('span', 'cw-lshort', compactClock(start)));
             const body = element('span', 'cw-lbody');
             const name = element('b', '', event.name);
             name.dir = 'auto';
@@ -475,8 +508,19 @@ function buildList(root, data) {
             line.append(`${where}${event.calendars.join(', ')}`);
             body.append(name, line);
             row.append(element('i', 'cw-lbar'), time, body);
+            if (earlier && end && end <= now) {
+                folded.push(row);
+                return;
+            }
             nodes.push(row);
         });
+        if (folded.length) {
+            earlier.append(element('summary', '', `${folded.length} earlier`), ...folded);
+            earlier.open = wasOpen;
+            // Ahead of today's first timed row, after the all-day ones
+            const first = nodes.findIndex((node, index) => index > nodes.indexOf(head) && (node.dataset.start || node.classList.contains('cw-lnow')));
+            nodes.splice(first === -1 ? nodes.length : first, 0, earlier);
+        }
     });
     if (data.timed[0].length && !nodes.some((node) => node.classList.contains('cw-lnow'))) {
         // Nothing left today, so the line goes after today's last meeting

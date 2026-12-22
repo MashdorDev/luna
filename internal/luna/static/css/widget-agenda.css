@@ -243,6 +243,12 @@
 .cw-next b { margin-left: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cw-next .cw-left { margin-left: 6px; color: var(--color-primary); font-weight: 500; white-space: nowrap; }
 .cw-next:hover { border-color: var(--color-text-subdue); }
+.cw-nextrow { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; min-width: 0; }
+.cw-nextrow[hidden] { display: none; }
+.cw-nextrow .cw-next { min-width: 0; padding: 6px 14px; border-radius: 18px; font-size: 15px; }
+.cw-nextrow .cw-next > span { flex: none; white-space: pre; }
+.cw-nextrow .cw-next b { flex: 0 1 auto; min-width: 0; color: var(--color-text-highlight); font-weight: 500; }
+.cw-join { flex: none; text-decoration: none; white-space: nowrap; }
 .cw-weeknav { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; font-size: 13px; color: var(--color-text-highlight); font-variant-numeric: tabular-nums; }
 .cw-weeknav[hidden] { display: none; }
 .cw-weeknav button { width: 26px; height: 26px; border: 1px solid var(--color-separator); border-radius: 6px; background: none; font: inherit; font-size: 16px; line-height: 1; color: var(--color-text-base); cursor: pointer; }
@@ -277,10 +283,22 @@
 .cw-lrow.past { opacity: .5; }
 .cw-lrow.hol .cw-lbody b { font-weight: 400; color: var(--color-text-subdue); }
 
+.cw-lshort { display: none; }
+.cw-learlier > summary { padding: 6px 4px; font-size: 13px; color: var(--color-text-subdue); cursor: pointer; border-radius: 6px; }
+.cw-learlier > summary:hover { background: var(--color-widget-background-highlight); color: var(--color-text-base); }
+.cw-learlier > summary:focus-visible { outline: 2px solid var(--color-primary); outline-offset: -2px; }
+
+/* A phone shows start and title on one line and the calendars under the title, about 48 px a row */
 @media (max-width: 700px) {
-    .cw-lrow { grid-template-columns: 3px 1fr; }
-    .cw-ltime { grid-column: 2; }
-    .cw-lbody { grid-column: 2; }
+    .cw-lrow { grid-template-columns: 3px 64px minmax(0, 1fr); gap: 8px; padding: 4px; }
+    .cw-lfull { display: none; }
+    .cw-lshort { display: inline; }
+    .cw-lbody { gap: 1px; }
+    .cw-lbody b, .cw-lline { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cw-lbody b { overflow-wrap: normal; }
+    .cw-lline { display: block; }
+    .cw-lline > * { margin-right: 6px; vertical-align: -1px; }
+    .cw-nextrow .cw-next { flex: 1; }
 }
 
 /* Clocks for the home zone and calendar.zones: one line, or each zone's day side by side with Compare */

@@ -2,6 +2,7 @@
 
 {{ define "widget-content" }}
 <div class="cw" data-cal-root data-cal-home="{{ .Calendar.Zone }}" data-cal-hidden="{{ .Calendar.HiddenJSON }}" data-cal-remind="{{ .Calendar.RemindJSON }}" data-cal-zones="{{ .Calendar.ZonesJSON }}" data-cal-days="{{ .Days }}" data-cal-events="{{ .EventsJSON }}">
+    <div class="cw-nextrow" data-cal-next hidden></div>
     <div class="cw-top">
         <div class="cw-summary" data-cal-summary></div>
         <div class="cw-weeknav" data-cal-weeknav>

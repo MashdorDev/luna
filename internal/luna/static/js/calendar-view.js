@@ -240,12 +240,13 @@ function weekData(root, events, shown, days) {
             timed[i].push({ event, start, end, from, to });
         });
     });
-    // Calendars without reminders (a kid's school day) sit side by side with meetings,
-    // but only meetings count as an overlap, toward booked time, or as Now and Next
+    // Calendars without reminders (a kid's school day) draw as a band behind the meetings and
+    // take no lane; only meetings count as an overlap, toward booked time, or as Now and Next
     timed.forEach((list) => {
         list.sort((a, b) => a.from - b.from || b.to - a.to);
-        lanes(list);
+        lanes(list.filter((item) => !item.event.quiet));
         list.forEach((item) => {
+            if (item.event.quiet) Object.assign(item, { lane: 0, lanes: 1 });
             item.clash = !item.event.quiet && list.some((other) => other !== item && !other.event.quiet
                 && other.from < item.to && other.to > item.from);
         });
@@ -267,7 +268,7 @@ function buildSummary(root, data) {
     const parts = [element('b', '', `${count} ${count === 1 ? 'meeting' : 'meetings'}, ${hoursText(minutes)} booked`)];
     const busiest = data.stats.reduce((best, stat, i) => (stat.minutes > data.stats[best].minutes ? i : best), 0);
     if (count) parts.push(element('span', '', `Busiest ${data.days[busiest].toLocaleDateString(undefined, { weekday: 'long' })}, ${hoursText(data.stats[busiest].minutes)}`));
-    if (clashes.length) parts.push(element('span', 'warn', `${clashes.length} overlapping`));
+    if (clashes.length) parts.push(element('span', 'warn', `${clashes.length} meetings overlap`));
     const now = new Date();
     // Next week's view is for planning; Now and Next stay on this week
     const next = weekOffset ? null : data.timed.flat().filter((item) => item.end > now && !item.event.quiet).sort((a, b) => a.start - b.start)[0];
@@ -344,9 +345,10 @@ function buildWeek(root, data) {
         const isToday = dayKey(days[i]) === today;
         const column = element('div', 'cw-day' + (isToday ? ' today' : ''));
         column.dataset.day = dayKey(days[i]);
-        list.forEach((item) => {
+        // Bands first, so the meetings paint over them
+        [...list].sort((a, b) => Boolean(b.event.quiet) - Boolean(a.event.quiet)).forEach((item) => {
             const { event } = item;
-            const flags = [event.tentative && 'tent', event.changed && 'moved', item.clash && 'clash', item.to - item.from < 45 && 'short'].filter(Boolean).join(' ');
+            const flags = [event.quiet && 'band', event.tentative && 'tent', event.changed && 'moved', item.clash && 'clash', item.to - item.from < 45 && 'short'].filter(Boolean).join(' ');
             const block = opener('button', `cw-event cal-c${event.color} ${flags}`, event);
             block.style.top = `${((item.from - first) / span) * 100}%`;
             block.style.height = `${((item.to - item.from) / span) * 100}%`;
@@ -487,40 +489,19 @@ function offsetText(minutes) {
 }
 
 const CLOCK_STYLE = 'luna-calendar-clocks';
-// Bars was dropped once Cards got the same day bar; a saved "bars" falls back to Cards
-const CLOCK_STYLES = ['faces', 'cards', 'timeline'];
 // Work hours run from 8 AM to 10 PM; anything else draws as night
 const isDay = (minutes) => minutes >= 480 && minutes < 1320;
 const wrapDay = (minutes) => ((minutes % 1440) + 1440) % 1440;
 
+// One line of clocks, or with Compare on, the timeline of each zone's day. Faces and cards were
+// dropped (LUNA-32), so any other saved look is the line
 function savedClockStyle() {
     try {
-        const style = localStorage.getItem(CLOCK_STYLE);
-        if (CLOCK_STYLES.includes(style)) return style;
+        if (localStorage.getItem(CLOCK_STYLE) === 'timeline') return 'timeline';
     } catch {
         // Private windows can refuse storage, so the default stands
     }
-    return 'cards';
-}
-
-function svgNode(tag, attributes) {
-    const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
-    Object.entries(attributes).forEach(([name, value]) => node.setAttribute(name, value));
-    return node;
-}
-
-function clockFace() {
-    const svg = svgNode('svg', { viewBox: '-50 -50 100 100', class: 'cw-face', 'aria-hidden': 'true' });
-    svg.append(svgNode('circle', { r: 47, class: 'cw-face-rim' }));
-    for (let hour = 0; hour < 12; hour++) {
-        svg.append(svgNode('line', { y1: -44, y2: hour % 3 ? -41 : -38, transform: `rotate(${hour * 30})`, class: 'cw-face-tick' }));
-        const angle = (hour * Math.PI) / 6;
-        const number = svgNode('text', { x: (31 * Math.sin(angle)).toFixed(1), y: (-31 * Math.cos(angle)).toFixed(1), class: 'cw-face-num' });
-        number.textContent = String(hour || 12);
-        svg.append(number);
-    }
-    svg.append(svgNode('line', { y2: -20, class: 'cw-face-hour' }), svgNode('line', { y2: -33, class: 'cw-face-minute' }), svgNode('circle', { r: 4, class: 'cw-face-pin' }));
-    return svg;
+    return 'line';
 }
 
 function hourLabel(hour) {
@@ -556,18 +537,9 @@ function buildClocks(strip, zones, style) {
             });
             return;
         }
-        const item = element('div', 'cw-clock');
+        const item = element('span', 'cw-clock');
         item.dataset.zone = zone;
-        if (style === 'faces') {
-            const text = element('div', 'cw-clock-text');
-            text.append(name, time, gap);
-            item.append(clockFace(), text);
-        } else {
-            // The zone's whole day, work hours lit, a dot for the time shown; drag it to move every clock
-            const day = element('div', 'cw-clock-day');
-            day.append(element('i', 'cw-clock-dot'));
-            item.append(name, time, gap, day);
-        }
+        item.append(name, time, gap);
         nodes.push(item);
     });
     strip.replaceChildren(...nodes);
@@ -576,11 +548,6 @@ function buildClocks(strip, zones, style) {
 function setLeft(node, fraction) {
     const left = `${(fraction * 100).toFixed(2)}%`;
     if (node && node.style.left !== left) node.style.left = left;
-}
-
-function setRotation(node, degrees) {
-    const value = `rotate(${degrees.toFixed(1)})`;
-    if (node && node.getAttribute('transform') !== value) node.setAttribute('transform', value);
 }
 
 // A time dragged to on a clock's bar, or picked on the week; the clocks show it until "Now"
@@ -595,17 +562,17 @@ function paintClocks(root, live) {
     // An empty zone would throw in Intl and stop the whole week painting; a repeat would get a dead card
     const zones = [...(home ? [{ zone: home, label: place(home) }] : []), ...parseList(root.dataset.calZones)]
         .filter((item, index, all) => item.zone && all.findIndex((other) => other.zone === item.zone) === index);
-    setHidden(bar, !zones.length);
+    // The bar also holds the calendar picker, so with no zones only the clocks go
+    setHidden(strip, !zones.length);
+    setHidden(root.querySelector('[data-cal-compare]'), !zones.length);
     if (!zones.length) return;
     const back = root.querySelector('[data-cal-clock-now]');
     setHidden(back, !pickedTimes.has(root));
     if (back && pickedTimes.has(root)) setText(back, `Back to now (showing ${now.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })})`);
     if (bar.classList.contains('picked') !== pickedTimes.has(root)) bar.classList.toggle('picked', pickedTimes.has(root));
     const style = savedClockStyle();
-    root.querySelectorAll('[data-cal-clock-style]').forEach((button) => {
-        const on = String(button.dataset.calClockStyle === style);
-        if (button.getAttribute('aria-pressed') !== on) button.setAttribute('aria-pressed', on);
-    });
+    const compare = root.querySelector('[data-cal-compare]');
+    if (compare && compare.getAttribute('aria-pressed') !== String(style === 'timeline')) compare.setAttribute('aria-pressed', String(style === 'timeline'));
     const key = `${style}#${zones.map((item) => item.zone).join()}`;
     if (strip.dataset.key !== key) {
         buildClocks(strip, zones, style);
@@ -627,14 +594,6 @@ function paintClocks(root, live) {
         nodes.forEach((node) => {
             if (node.classList.contains('night') !== night) node.classList.toggle('night', night);
         });
-
-        const dot = find('.cw-clock-dot');
-        if (dot) setLeft(dot, minutes / 1440);
-        const face = find('.cw-face');
-        if (face) {
-            setRotation(face.querySelector('.cw-face-hour'), ((minutes % 720) / 720) * 360);
-            setRotation(face.querySelector('.cw-face-minute'), ((minutes % 60) / 60) * 360);
-        }
         const track = find('.cw-tl-track');
         if (track) {
             // Each cell is an hour on this device's clock, lit when it falls in the zone's work hours
@@ -647,32 +606,18 @@ function paintClocks(root, live) {
     });
 }
 
-// Dragging along a bar (the zone's own day), the timeline (this device's day) or around a dial moves
-// every clock, to the quarter hour, keeping the day already shown
+// Dragging along the timeline (this device's day) moves every clock, to the quarter hour,
+// keeping the day already shown
 function pickFromTrack(track, point) {
     const root = track.closest('[data-cal-root]');
     // A page update can rebuild the strip mid-drag and leave this bar detached
     if (!root) return false;
     const shown = pickedTimes.get(root) || new Date();
     const box = track.getBoundingClientRect();
-    const zone = track.classList.contains('cw-tl-track') ? undefined : track.closest('[data-zone]').dataset.zone;
-    const wall = (date) => wrapDay(date.getHours() * 60 + date.getMinutes() + (zone ? zoneOffset(date, zone) : 0));
+    const wall = (date) => date.getHours() * 60 + date.getMinutes();
     const now = wall(shown);
-    let shift;
-    if (track.classList.contains('cw-face')) {
-        // The hour hand points at a time on a 12 hour dial. The nearer of the two readings wins, as a
-        // signed move, so circling past 12 carries on into the next half of the day, and past
-        // midnight into the next day
-        const turn = Math.atan2(point.clientX - (box.left + box.width / 2), (box.top + box.height / 2) - point.clientY);
-        const onDial = Math.round(((((turn / (2 * Math.PI)) + 1) % 1) * 720) / 15) * 15 % 720;
-        const signed = (minutes) => wrapDay(minutes - now + 720) - 720;
-        const [a, b] = [signed(onDial), signed(onDial + 720)];
-        shift = Math.abs(a) <= Math.abs(b) ? a : b;
-    } else {
-        // A bar or the timeline is one day, so the move stays inside the day shown
-        const fraction = Math.min(1, Math.max(0, (point.clientX - box.left) / box.width));
-        shift = Math.min(1425, Math.round((fraction * 1440) / 15) * 15) - now;
-    }
+    const fraction = Math.min(1, Math.max(0, (point.clientX - box.left) / box.width));
+    const shift = Math.min(1425, Math.round((fraction * 1440) / 15) * 15) - now;
     const target = wrapDay(now + shift);
     // Moving by the gap in minutes is an hour off across a DST change, so check the wall clock once and
     // correct. A time the change skips keeps the first answer, so the same spot always reads the same
@@ -732,28 +677,23 @@ function keepInView(root, grid) {
 }
 
 document.addEventListener('pointerdown', (down) => {
-    const track = down.button === 0 && down.target.closest('.cw-clock-day, .cw-tl-track, .cw-face');
+    const track = down.button === 0 && down.target.closest('.cw-tl-track');
     if (!track) return;
-    // A dial is a big target on a phone and lets a vertical swipe scroll the page (pan-y), so a
-    // finger only turns it once it moves and the browser has not taken the swipe for a scroll
-    const waitForMove = down.pointerType !== 'mouse' && track.classList.contains('cw-face');
-    if (!waitForMove) down.preventDefault();
+    down.preventDefault();
     track.classList.add('dragging');
     try {
         track.setPointerCapture(down.pointerId);
     } catch {
         // Without capture the drag still follows while the pointer stays on the bar
     }
-    let moved = false;
-    if (!waitForMove) pickFromTrack(track, down);
+    pickFromTrack(track, down);
     const move = (event) => {
-        moved = true;
         if (!pickFromTrack(track, event)) up();
     };
     const up = (event) => {
         // Let go: now the list may scroll to the line without moving the clocks under the pointer
         const root = track.closest('[data-cal-root]');
-        if (event?.type === 'pointerup' && root && (moved || !waitForMove)) drawListCheck(root, pickedTimes.get(root) || new Date())?.scrollIntoView({ block: 'nearest' });
+        if (event?.type === 'pointerup' && root) drawListCheck(root, pickedTimes.get(root) || new Date())?.scrollIntoView({ block: 'nearest' });
         track.classList.remove('dragging');
         track.removeEventListener('pointermove', move);
         track.removeEventListener('pointerup', up);
@@ -774,14 +714,27 @@ document.addEventListener('click', (click) => {
 });
 
 document.addEventListener('click', (click) => {
-    const button = click.target.closest('[data-cal-clock-style]');
+    const button = click.target.closest('[data-cal-compare]');
     if (!button) return;
     try {
-        localStorage.setItem(CLOCK_STYLE, button.dataset.calClockStyle);
+        localStorage.setItem(CLOCK_STYLE, button.getAttribute('aria-pressed') === 'true' ? 'line' : 'timeline');
     } catch {
         // The choice then lasts until reload
     }
     paint();
+});
+
+// The calendar picker closes like a menu: Escape inside it, or a click anywhere else
+document.addEventListener('keydown', (key) => {
+    const picker = key.key === 'Escape' && key.target.closest?.('.cw-cals[open]');
+    if (!picker) return;
+    picker.open = false;
+    picker.querySelector('summary').focus();
+});
+document.addEventListener('click', (click) => {
+    document.querySelectorAll('.cw-cals[open]').forEach((picker) => {
+        if (!picker.contains(click.target)) picker.open = false;
+    });
 });
 
 function paintWeek(root) {
@@ -789,10 +742,12 @@ function paintWeek(root) {
     if (!grid) return;
     const events = parseList(root.dataset.calEvents);
     const shown = shownFor(root);
-    root.querySelectorAll('[data-cal-toggle]').forEach((box) => {
+    const toggles = [...root.querySelectorAll('[data-cal-toggle]')];
+    toggles.forEach((box) => {
         const on = shown(box.dataset.calToggle);
         if (box.checked !== on) box.checked = on;
     });
+    setText(root.querySelector('[data-cal-count]'), `${toggles.filter((box) => box.checked).length}/${toggles.length}`);
     const home = root.dataset.calHome;
     const now = new Date();
     paintClocks(root, now);
@@ -981,7 +936,7 @@ document.addEventListener('pointerdown', (down) => {
 document.addEventListener('click', (click) => {
     if (pressed) return;
     // The view, week and calendar controls rebuild the week or list and redraw the line, so they keep it too
-    if (click.target.closest('.cw-check, .cw-lcheck, .cw-lday, .cw-clockbar, [data-cal-view], [data-cal-week-step], .cw-legend')) return;
+    if (click.target.closest('.cw-check, .cw-lcheck, .cw-lday, .cw-clockbar, [data-cal-view], [data-cal-week-step], .cw-cals')) return;
     closeTimeCheck();
     // A tap on an empty spot; a mouse press already placed the line
     const column = click.target.closest('.cw-day');

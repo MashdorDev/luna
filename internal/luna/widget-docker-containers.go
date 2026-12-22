@@ -260,7 +260,7 @@ func fetchDockerContainers(
 			Image:       container.Image,
 			State:       strings.ToLower(container.State),
 			StateText:   strings.ToLower(container.Status),
-			Icon:        newCustomIconField(container.Labels.getOrDefault(dockerContainerLabelIcon, "si:docker")),
+			Icon:        newCustomIconField(container.Labels.getOrDefault(dockerContainerLabelIcon, "")),
 		}
 
 		if idValue := container.Labels.getOrDefault(dockerContainerLabelID, ""); idValue != "" {

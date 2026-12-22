@@ -24,3 +24,13 @@
     width: 2rem;
     height: 2rem;
 }
+
+.docker-container-state-inline {
+    display: none;
+}
+
+@media (max-width: 700px), (hover: none) {
+    .docker-container-state-inline {
+        display: block;
+    }
+}

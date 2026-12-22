@@ -2394,7 +2394,7 @@ Also lists containers that exited with an error and were restarted by their rest
 | Name | Description |
 | ---- | ----------- |
 | luna.name | The name displayed in the UI. If not specified, the name of the container will be used. |
-| luna.icon | See [Icons](#icons) for more information on how to specify icons |
+| luna.icon | See [Icons](#icons) for more information on how to specify icons. Without it the row shows no icon |
 | luna.url | The URL that the user will be redirected to when clicking on the container. |
 | luna.same-tab | Whether to open the link in the same or a new tab. Default is `false`. |
 | luna.description | A short description displayed in the UI. Default is empty. |

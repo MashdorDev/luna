@@ -2,7 +2,8 @@ FROM golang:1.24.3-alpine3.21 AS builder
 
 WORKDIR /app
 COPY . /app
-RUN CGO_ENABLED=0 go build .
+ARG VERSION=dev
+RUN CGO_ENABLED=0 go build -ldflags "-s -w -X github.com/luna-page/luna/internal/luna.buildVersion=${VERSION}" .
 
 FROM alpine:3.21
 

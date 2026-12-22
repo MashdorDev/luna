@@ -86,8 +86,10 @@ func (widget *redditWidget) initialize() error {
 
 	a := &widget.AppAuth
 	if a.Name != "" || a.ID != "" || a.Secret != "" {
-		if a.Name == "" || a.ID == "" || a.Secret == "" {
-			return errors.New("application name, client ID and client secret are required")
+		// an "installed app" has no secret; it gets an app-only token
+		// through Reddit's installed_client grant instead
+		if a.Name == "" || a.ID == "" {
+			return errors.New("application name and client ID are required")
 		}
 		a.enabled = true
 	}
@@ -555,7 +557,7 @@ func (widget *redditWidget) notifyOnNewPosts(posts forumPostList) {
 }
 
 func (widget *redditWidget) fetchNewAppAccessToken() error {
-	body := strings.NewReader("grant_type=client_credentials")
+	body := strings.NewReader(appTokenRequestBody(widget.AppAuth.Secret))
 	req, err := http.NewRequest("POST", "https://www.reddit.com/api/v1/access_token", body)
 	if err != nil {
 		return fmt.Errorf("creating request for app access token: %v", err)
@@ -581,4 +583,12 @@ func (widget *redditWidget) fetchNewAppAccessToken() error {
 	app.tokenExpiresAt = time.Now().Add(time.Duration(response.ExpiresIn) * time.Second)
 
 	return nil
+}
+
+func appTokenRequestBody(secret string) string {
+	if secret == "" {
+		return "grant_type=" + url.QueryEscape("https://oauth.reddit.com/grants/installed_client") +
+			"&device_id=DO_NOT_TRACK_THIS_DEVICE"
+	}
+	return "grant_type=client_credentials"
 }

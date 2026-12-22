@@ -26,10 +26,15 @@ const root = () => document.querySelector('.cockpit');
 // Sites opened from the search box, as url: { t: title, n: visits }
 const HISTORY_KEY = 'luna-sites';
 const readHistory = () => {
-    try { return JSON.parse(localStorage.getItem(HISTORY_KEY)) || {}; } catch { return {}; }
+    try {
+        const history = JSON.parse(localStorage.getItem(HISTORY_KEY));
+        return history && typeof history === 'object' ? history : {};
+    } catch { return {}; }
 };
 
-function remember(url, title) {
+// Query and hash are dropped so tokens in pasted links are not kept
+function remember(link, title) {
+    const url = link.split(/[?#]/)[0];
     const history = readHistory();
     history[url] = { t: title, n: (history[url]?.n || 0) + 1 };
     try { localStorage.setItem(HISTORY_KEY, JSON.stringify(history)); } catch { /* private mode */ }
@@ -44,11 +49,12 @@ const pageLinks = () => {
 };
 
 // github.com/x/ shows as github.com/x
-const shortURL = (url) => url.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, '');
+const shortURL = (url) => url.replace(/^(https?:\/\/)?(www\.)?/i, '').replace(/\/$/, '');
 
 // Up to 5 sites whose address or a word of whose name starts with what was typed.
 // Sites opened from here come first (most visited first), then Luna's own links, then popular sites.
 function suggestSites(text, address) {
+    text = shortURL(text);
     if (!text) return [];
     const history = readHistory();
     const sources = [

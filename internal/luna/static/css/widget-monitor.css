@@ -34,3 +34,13 @@
     height: 1.8rem;
     flex-shrink: 0;
 }
+
+.monitor-all-online > summary {
+    min-height: 44px;
+    cursor: pointer;
+    list-style: none;
+}
+
+.monitor-all-online > summary::-webkit-details-marker {
+    display: none;
+}

@@ -283,6 +283,7 @@ func (widget *cockpitWidget) update(ctx context.Context) {
 	}
 
 	run("GitHub", widget.GitHubToken != "", widget.fetchGitHub)
+	run("GitHub activity", widget.GitHubToken != "", widget.fetchGitHubActivity)
 	run("GlitchTip", widget.GlitchTip.URL != "", func() ([]cockpitRow, error) { return widget.fetchGlitchTip(now) })
 	run("Plane", widget.Plane.URL != "", func() ([]cockpitRow, error) { return widget.fetchPlane(now) })
 	run("Array", widget.ArrayStatus.File != "", func() ([]cockpitRow, error) { return widget.fetchArrayStatus(now) })
@@ -358,7 +359,7 @@ func (widget *cockpitWidget) update(ctx context.Context) {
 		})
 	}
 
-	order := map[string]int{"down": 0, "money": 1, "fail": 2, "review": 3, "err": 4, "iss": 5, "owed": 6, "draft": 7}
+	order := map[string]int{"down": 0, "money": 1, "fail": 2, "sec": 2, "review": 3, "reply": 3, "err": 4, "iss": 5, "owed": 6, "draft": 7}
 	// Sources finish in any order, so break ties on Group to keep rows from swapping between updates
 	slices.SortStableFunc(rows, func(a, b cockpitRow) int {
 		if order[a.Kind] != order[b.Kind] {
@@ -551,6 +552,174 @@ review:search(query:"is:pr is:open review-requested:@me archived:false",type:ISS
 		})
 	}
 	return rows, partial
+}
+
+// A request of its own: added to the PR query above it ran past the 8 second fetch limit.
+func (widget *cockpitWidget) fetchGitHubActivity() ([]cockpitRow, error) {
+	since := time.Now().Add(-24 * time.Hour)
+	request, err := cockpitRequest("POST", "https://api.github.com/graphql",
+		map[string]string{"Authorization": "Bearer " + widget.GitHubToken}, map[string]string{"query": "{" + cockpitGitHubActivityQuery(since) + "}"})
+	if err != nil {
+		return nil, err
+	}
+	data, err := cockpitFetch(request)
+	if err != nil {
+		return nil, err
+	}
+	if !data.Get("data.viewer").Exists() {
+		return nil, errors.New("GitHub sent no data")
+	}
+	var partial error
+	if data.Get("errors").Exists() {
+		partial = errors.New("some activity is hidden, the token can't read it")
+	}
+	return cockpitGitHubActivity(data.Get("data"), since), partial
+}
+
+// What other people did on GitHub (LUNA-21): replies, reviews, mentions and assignments in the last
+// 24 hours on any thread Dor is part of, the latest commit failing on a default branch, and open
+// Dependabot alerts. Bots are left out, since Claude's PRs draw Devin and Copilot reviews that need
+// nothing from Dor.
+func cockpitGitHubActivityQuery(since time.Time) string {
+	author := `author{__typename login}`
+	return fmt.Sprintf(`involved:search(query:"involves:@me updated:>=%s archived:false sort:updated-desc",type:ISSUE,first:50){nodes{
+...on PullRequest{title url createdAt %[2]s repository{nameWithOwner} comments(last:20){nodes{createdAt %[2]s}} reviews(last:20){nodes{state submittedAt %[2]s}}}
+...on Issue{title url createdAt %[2]s repository{nameWithOwner} comments(last:20){nodes{createdAt %[2]s}}}}}
+viewer{login repositories(first:30,ownerAffiliations:OWNER,isArchived:false,orderBy:{field:PUSHED_AT,direction:DESC}){nodes{
+name url pushedAt defaultBranchRef{name target{...on Commit{statusCheckRollup{state}}}}
+vulnerabilityAlerts(states:OPEN,first:20){nodes{securityVulnerability{severity package{name} advisory{summary}}}}}}}`,
+		since.UTC().Format("2006-01-02"), author)
+}
+
+func cockpitGitHubActivity(data gjson.Result, since time.Time) []cockpitRow {
+	me := data.Get("viewer.login").String()
+	other := func(author gjson.Result) bool {
+		return author.Get("login").String() != "" && author.Get("login").String() != me && author.Get("__typename").String() != "Bot"
+	}
+	recent := func(at string) bool {
+		t, err := time.Parse(time.RFC3339, at)
+		return err == nil && t.After(since)
+	}
+
+	var rows []cockpitRow
+	var replyItems []cockpitItem
+	var people []string
+	for _, node := range data.Get("involved.nodes").Array() {
+		if node.Get("title").String() == "" {
+			continue
+		}
+		// Per person, in the order they first acted: "cjroth: 2 comments, approved"
+		var order []string
+		did := map[string][]string{}
+		comments := map[string]int{}
+		note := func(who, what string) {
+			if _, ok := did[who]; !ok {
+				order = append(order, who)
+				did[who] = nil
+			}
+			if what != "" {
+				did[who] = append(did[who], what)
+			}
+		}
+		isPR := node.Get("reviews").Exists()
+		// A PR someone opened for Dor shows in the review row already
+		if !isPR && other(node.Get("author")) && recent(node.Get("createdAt").String()) {
+			note(node.Get("author.login").String(), "opened")
+		}
+		for _, review := range node.Get("reviews.nodes").Array() {
+			if !other(review.Get("author")) || !recent(review.Get("submittedAt").String()) {
+				continue
+			}
+			switch review.Get("state").String() {
+			case "APPROVED":
+				note(review.Get("author.login").String(), "approved")
+			case "CHANGES_REQUESTED":
+				note(review.Get("author.login").String(), "asked for changes")
+			default:
+				note(review.Get("author.login").String(), "reviewed")
+			}
+		}
+		for _, comment := range node.Get("comments.nodes").Array() {
+			if other(comment.Get("author")) && recent(comment.Get("createdAt").String()) {
+				note(comment.Get("author.login").String(), "")
+				comments[comment.Get("author.login").String()]++
+			}
+		}
+		if len(order) == 0 {
+			continue
+		}
+		var parts []string
+		for _, who := range order {
+			what := did[who]
+			if n := comments[who]; n > 0 {
+				what = append(what, strconv.Itoa(n)+" "+pluralWord(n, "comment", "comments"))
+			}
+			parts = append(parts, who+": "+strings.Join(what, ", "))
+			if !slices.Contains(people, who) {
+				people = append(people, who)
+			}
+		}
+		replyItems = append(replyItems, cockpitItem{
+			Title: node.Get("title").String(), Tag: node.Get("repository.nameWithOwner").String() + " · " + strings.Join(parts, "; "),
+			URL: node.Get("url").String(), Tone: "warn",
+		})
+	}
+	if len(replyItems) > 0 {
+		rows = append(rows, cockpitRow{
+			Kind: "reply", Group: "reply", Tone: "warn", Big: strconv.Itoa(len(replyItems)),
+			Label: pluralWord(len(replyItems), "GitHub thread with replies", "GitHub threads with replies"),
+			Sub:   "From " + strings.Join(people, ", ") + ", last 24 hours", Hint: "See threads", Items: replyItems,
+		})
+	}
+
+	var mainItems, alertItems []cockpitItem
+	var mainRepos, alertRepos []string
+	severe := false
+	monthAgo := time.Now().Add(-30 * 24 * time.Hour)
+	for _, repo := range data.Get("viewer.repositories.nodes").Array() {
+		name, link := repo.Get("name").String(), repo.Get("url").String()
+		pushed, _ := time.Parse(time.RFC3339, repo.Get("pushedAt").String())
+		state := repo.Get("defaultBranchRef.target.statusCheckRollup.state").String()
+		if pushed.After(monthAgo) && (state == "FAILURE" || state == "ERROR") {
+			branch := repo.Get("defaultBranchRef.name").String()
+			mainRepos = append(mainRepos, name)
+			mainItems = append(mainItems, cockpitItem{Title: name + " " + branch, Tag: "checks failing", URL: link + "/actions", Tone: "hot"})
+		}
+		alerts := repo.Get("vulnerabilityAlerts.nodes").Array()
+		if len(alerts) > 0 {
+			alertRepos = append(alertRepos, name)
+		}
+		for _, alert := range alerts {
+			severity := strings.ToLower(alert.Get("securityVulnerability.severity").String())
+			tone := "warn"
+			if severity == "critical" || severity == "high" {
+				tone, severe = "hot", true
+			}
+			alertItems = append(alertItems, cockpitItem{
+				Title: alert.Get("securityVulnerability.package.name").String() + ": " + alert.Get("securityVulnerability.advisory.summary").String(),
+				Tag:   name + " · " + severity, URL: link + "/security/dependabot", Tone: tone,
+			})
+		}
+	}
+	if len(mainItems) > 0 {
+		rows = append(rows, cockpitRow{
+			Kind: "fail", Group: "fail-main", Tone: "hot", Big: strconv.Itoa(len(mainItems)),
+			Label: pluralWord(len(mainItems), "default branch failing", "default branches failing"),
+			Sub:   "On " + strings.Join(mainRepos, ", "), Hint: "See runs", Items: mainItems,
+		})
+	}
+	if len(alertItems) > 0 {
+		tone := "warn"
+		if severe {
+			tone = "hot"
+		}
+		rows = append(rows, cockpitRow{
+			Kind: "sec", Group: "sec", Tone: tone, Big: strconv.Itoa(len(alertItems)),
+			Label: pluralWord(len(alertItems), "Dependabot alert", "Dependabot alerts"),
+			Sub:   "On " + strings.Join(alertRepos, ", "), Hint: "See alerts", Items: alertItems,
+		})
+	}
+	return rows
 }
 
 func (widget *cockpitWidget) glitchTipOrgs() ([]string, error) {

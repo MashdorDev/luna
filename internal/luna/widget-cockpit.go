@@ -99,6 +99,11 @@ type cockpitWidget struct {
 		SockPath string `yaml:"sock-path"`
 		URL      string `yaml:"url"`
 	} `yaml:"container-restarts"`
+	Sol struct {
+		URL   string `yaml:"url"`
+		Token string `yaml:"token"`
+		Link  string `yaml:"link"`
+	} `yaml:"sol"`
 	SearchURL string `yaml:"search-url"`
 	Zones     []struct {
 		Timezone string `yaml:"timezone"`
@@ -299,6 +304,7 @@ func (widget *cockpitWidget) update(ctx context.Context) {
 	run("Kaneo", widget.Kaneo.URL != "", func() ([]cockpitRow, error) { return widget.fetchKaneo(now) })
 	run("Array", widget.ArrayStatus.File != "", func() ([]cockpitRow, error) { return widget.fetchArrayStatus(now) })
 	run("Containers", widget.ContainerRestarts.SockPath != "", func() ([]cockpitRow, error) { return widget.fetchContainerRestarts(now) })
+	run("Sol", widget.Sol.URL != "", func() ([]cockpitRow, error) { return widget.fetchSol(now) })
 	for i := range widget.Invoices {
 		i := i
 		run(fmt.Sprintf("Invoice Ninja %d", i+1), true, func() ([]cockpitRow, error) { return widget.fetchInvoices(i, now) })
@@ -456,6 +462,73 @@ func (widget *cockpitWidget) fetchContainerRestarts(now time.Time) ([]cockpitRow
 		Kind: "down", Group: "restarts", Tone: "warn", Big: strconv.Itoa(len(restarts)),
 		Label: pluralWord(len(restarts), "container restarted", "containers restarted"), Sub: strings.Join(summary, ", "), Hint: "See containers", Items: items,
 	}}, nil
+}
+
+// Sol is the personal assistant; its status webhook reports the last email digest.
+// Emails waiting on Dor go in Needs you as amber, an empty digest stays in Can wait
+// with its age so a Sol that stopped running is still visible.
+func (widget *cockpitWidget) fetchSol(now time.Time) ([]cockpitRow, error) {
+	request, err := cockpitRequest(http.MethodGet, widget.Sol.URL, map[string]string{"X-Status-Token": widget.Sol.Token}, nil)
+	if err != nil {
+		return nil, err
+	}
+	status, err := cockpitFetch(request)
+	if err != nil {
+		return nil, err
+	}
+	if status.Get("n8n").String() != "up" {
+		return nil, errors.New("n8n is not up")
+	}
+	last := status.Get("lastDigest")
+	if !last.Exists() {
+		return nil, nil
+	}
+	at, err := time.Parse(time.RFC3339, last.Get("at").String())
+	if err != nil {
+		return nil, errors.New("digest has no time")
+	}
+
+	waiting := int(last.Get("waiting").Int())
+	emails := int(last.Get("emails").Int())
+	link := widget.Sol.Link
+	if link == "" {
+		link = "/infra"
+	}
+	var items []cockpitItem
+	for _, digest := range status.Get("digests").Array() {
+		n := int(digest.Get("waiting").Int())
+		item := cockpitItem{
+			Title: digest.Get("label").String(),
+			Tag:   fmt.Sprintf("%d of %d waiting", n, digest.Get("emails").Int()),
+			URL:   link,
+		}
+		if n > 0 {
+			item.Tone = "warn"
+		}
+		items = append(items, item)
+	}
+
+	row := cockpitRow{
+		Kind: "reply", Group: "sol", Big: strconv.Itoa(waiting),
+		Label: pluralWord(waiting, "email waiting in Sol", "emails waiting in Sol"),
+		Sub:   fmt.Sprintf("%s read in the digest %s ago", pluralWord(emails, "1 email", strconv.Itoa(emails)+" emails"), cockpitAge(now.Sub(at))),
+		Hint:  "See digests", Items: items,
+	}
+	if waiting > 0 {
+		row.Tone = "warn"
+	}
+	return []cockpitRow{row}, nil
+}
+
+func cockpitAge(d time.Duration) string {
+	switch {
+	case d < time.Hour:
+		return strconv.Itoa(max(int(d.Minutes()), 0)) + "m"
+	case d < 48*time.Hour:
+		return strconv.Itoa(int(d.Hours())) + "h"
+	default:
+		return strconv.Itoa(int(d.Hours()/24)) + "d"
+	}
 }
 
 func pluralWord(n int, one, many string) string {

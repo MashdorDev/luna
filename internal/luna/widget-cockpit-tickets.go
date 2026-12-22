@@ -95,18 +95,13 @@ var cockpitLinearURL = "https://api.linear.app/graphql"
 func (widget *cockpitWidget) fetchLinear(now time.Time) ([]cockpitRow, error) {
 	var nodes []gjson.Result
 	variables := map[string]any{}
-	more := false
+	more, err := false, error(nil)
 	for page := 0; page < cockpitLinearMaxPages; page++ {
-		request, err := cockpitRequest("POST", cockpitLinearURL, map[string]string{"Authorization": widget.Linear.Token}, map[string]any{"query": cockpitLinearQuery, "variables": variables})
-		if err != nil {
-			return nil, err
-		}
-		data, err := cockpitFetch(request)
-		if err != nil {
-			return nil, err
-		}
-		if message := data.Get("errors.0.message").String(); message != "" {
-			return nil, fmt.Errorf("Linear: %s", message)
+		var data gjson.Result
+		if data, err = cockpitLinearPage(widget.Linear.Token, variables); err != nil {
+			// Keep the pages already in hand rather than blank the rows
+			more = page > 0
+			break
 		}
 		nodes = append(nodes, data.Get("data.issues.nodes").Array()...)
 		cursor := data.Get("data.issues.pageInfo.endCursor").String()
@@ -122,7 +117,22 @@ func (widget *cockpitWidget) fetchLinear(now time.Time) ([]cockpitRow, error) {
 			rows[i].Sub += ", older issues not shown"
 		}
 	}
-	return rows, nil
+	return rows, err
+}
+
+func cockpitLinearPage(token string, variables map[string]any) (gjson.Result, error) {
+	request, err := cockpitRequest("POST", cockpitLinearURL, map[string]string{"Authorization": token}, map[string]any{"query": cockpitLinearQuery, "variables": variables})
+	if err != nil {
+		return gjson.Result{}, err
+	}
+	data, err := cockpitFetch(request)
+	if err != nil {
+		return gjson.Result{}, err
+	}
+	if message := data.Get("errors.0.message").String(); message != "" {
+		return gjson.Result{}, fmt.Errorf("Linear: %s", message)
+	}
+	return data, nil
 }
 
 // One row per Linear team
@@ -162,7 +172,7 @@ func (widget *cockpitWidget) fetchKaneo(now time.Time) ([]cockpitRow, error) {
 		}
 		data, err := cockpitFetch(request)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%s: %w", project, err)
 		}
 		return cockpitKaneoRow(data, k.URL, now), nil
 	}

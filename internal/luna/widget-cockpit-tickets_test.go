@@ -80,7 +80,7 @@ func TestCockpitKaneoRow(t *testing.T) {
 	}
 }
 
-// Serves Linear pages; every page but the last (or all, when last is 0) says there is more
+// Serves Linear pages; every page but the last says there is more. last 0 never ends, last -n fails page n
 func cockpitLinearServer(t *testing.T, last int, calls *int) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
@@ -88,10 +88,14 @@ func cockpitLinearServer(t *testing.T, last int, calls *int) {
 		}
 		json.NewDecoder(r.Body).Decode(&body)
 		*calls++
+		if last < 0 && *calls == -last {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
 		if want := fmt.Sprintf("c%d", *calls-1); *calls > 1 && body.Variables["after"] != want {
 			t.Errorf("page %d: after %q, want %q", *calls, body.Variables["after"], want)
 		}
-		more := last == 0 || *calls < last
+		more := last <= 0 || *calls < last
 		fmt.Fprintf(w, `{"data":{"issues":{"nodes":[{"identifier":"SPI-%d","title":"t","state":{"name":"Todo","type":"unstarted"},"team":{"key":"SPI","name":"Spiritune"}}],
  "pageInfo":{"hasNextPage":%t,"endCursor":"c%d"}}}}`, *calls, more, *calls)
 	}))
@@ -121,6 +125,16 @@ func TestCockpitLinearStopsAtPageCap(t *testing.T) {
 	}
 }
 
+func TestCockpitLinearKeepsPagesBeforeAFailure(t *testing.T) {
+	calls := 0
+	cockpitLinearServer(t, -3, &calls)
+	widget := &cockpitWidget{}
+	rows, err := widget.fetchLinear(time.Now())
+	if err == nil || len(rows) != 1 || rows[0].Big != "2" || !strings.HasSuffix(rows[0].Sub, ", older issues not shown") {
+		t.Fatalf("err %v rows %+v", err, rows)
+	}
+}
+
 func TestCockpitKaneoFetchesInParallel(t *testing.T) {
 	var inFlight, peak atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -146,8 +160,8 @@ func TestCockpitKaneoFetchesInParallel(t *testing.T) {
 	widget.Kaneo.URL = server.URL
 	widget.Kaneo.Projects = []string{"A", "B", "BAD", "C", "D", "E"}
 	rows, err := widget.fetchKaneo(time.Now())
-	if err == nil {
-		t.Fatal("want the failing project's error")
+	if err == nil || !strings.HasPrefix(err.Error(), "BAD: ") {
+		t.Fatalf("want the failing project's error, got %v", err)
 	}
 	var groups []string
 	for _, row := range rows {

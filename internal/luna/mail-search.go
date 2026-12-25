@@ -64,6 +64,9 @@ type mailMessage struct {
 	BodyText string    `json:"body_text"`
 	// Gmail only: the newest message in the thread was sent from this account
 	DorRepliedLast *bool `json:"dor_replied_last,omitempty"`
+	// Gmail only, when Dor wrote last: what he wrote, so Sol can tell Dor and follow up on it
+	DorLastSnippet string     `json:"dor_last_snippet,omitempty"`
+	DorLastDate    *time.Time `json:"dor_last_date,omitempty"`
 	// Only GET /api/mail/message shows these, so search results keep their shape
 	attachments []mailAttachment
 	// IMAP search: the body was fetched

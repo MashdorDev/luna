@@ -45,7 +45,7 @@ func TestGmailSearcher(t *testing.T) {
 			if r.URL.Query().Get("format") != "minimal" {
 				t.Errorf("thread format %q", r.URL.Query().Get("format"))
 			}
-			w.Write([]byte(`{"messages":[{"labelIds":["INBOX"]},{"labelIds":["SENT"]},{"labelIds":["DRAFT"]}]}`))
+			w.Write([]byte(`{"messages":[{"labelIds":["INBOX"]},{"labelIds":["SENT"],"snippet":"How about Mon at 11:00? It&#39;s free","internalDate":"1765900000000"},{"labelIds":["DRAFT"],"snippet":"unsent"}]}`))
 		default:
 			// t2's thread read fails, which only leaves dor_replied_last out
 			http.NotFound(w, r)
@@ -62,17 +62,18 @@ func TestGmailSearcher(t *testing.T) {
 	}
 	m1, m2 := got[0], got[1]
 	if m1.ID != "m1" || m1.ThreadID != "t1" || !m1.Unread || m1.From != "Sam <sam@x.org>" || m1.To != "dor@gmail.com" || m1.Subject != "Lunch" ||
-		m1.Snippet != "Sam's note" || m1.BodyText != "Lunch Friday?" || m1.Date.Unix() != 1765965600 || m1.DorRepliedLast == nil || !*m1.DorRepliedLast {
+		m1.Snippet != "Sam's note" || m1.BodyText != "Lunch Friday?" || m1.Date.Unix() != 1765965600 || m1.DorRepliedLast == nil || !*m1.DorRepliedLast ||
+		m1.DorLastSnippet != "How about Mon at 11:00? It's free" || m1.DorLastDate == nil || m1.DorLastDate.UnixMilli() != 1765900000000 {
 		t.Errorf("m1 %+v", m1)
 	}
-	if m2.Unread || m2.BodyText != "See you" || m2.DorRepliedLast != nil {
+	if m2.Unread || m2.BodyText != "See you" || m2.DorRepliedLast != nil || m2.DorLastSnippet != "" || m2.DorLastDate != nil {
 		t.Errorf("m2 %+v", m2)
 	}
 
 	// By id, under another account so nothing comes from the search's cache
 	byID := &gmailSearcher{account: "byid@x.org", token: searcher.token}
 	if got, err := byID.message(t.Context(), "m1"); err != nil || got.Subject != m1.Subject || got.BodyText != m1.BodyText ||
-		!got.Unread || got.DorRepliedLast == nil || !*got.DorRepliedLast {
+		!got.Unread || got.DorRepliedLast == nil || !*got.DorRepliedLast || got.DorLastSnippet != m1.DorLastSnippet {
 		t.Errorf("by id %+v %v", got, err)
 	}
 	if _, err := byID.message(t.Context(), "gone"); !errors.Is(err, errMailNotFound) {

@@ -325,6 +325,7 @@ func (s *gmailSearcher) search(ctx context.Context, query mailQuery) ([]mailMess
 		if failed[i] == nil {
 			if index, ok := threadIndex[message.ThreadID]; ok {
 				message.DorRepliedLast = threadInfo[index].repliedLast
+				message.DorLastSnippet, message.DorLastDate = threadInfo[index].lastSentSnippet, threadInfo[index].lastSentDate
 				if unread, ok := threadInfo[index].unread[message.ID]; ok {
 					message.Unread = unread
 				}
@@ -366,6 +367,7 @@ func (s *gmailSearcher) message(ctx context.Context, id string) (mailMessage, er
 		}
 	}
 	message.DorRepliedLast = info.repliedLast
+	message.DorLastSnippet, message.DorLastDate = info.lastSentSnippet, info.lastSentDate
 	if unread, ok := info.unread[message.ID]; ok {
 		message.Unread = unread
 	}
@@ -375,12 +377,28 @@ func (s *gmailSearcher) message(ctx context.Context, id string) (mailMessage, er
 // What a minimal thread read tells about a search's hits, fresher than a cached message
 type gmailThread struct {
 	repliedLast *bool
-	unread      map[string]bool // message id -> unread
+	// When the account wrote last: the start of that message and when it went
+	lastSentSnippet string
+	lastSentDate    *time.Time
+	unread          map[string]bool // message id -> unread
 }
 
 func gmailThreadInfo(thread gjson.Result) gmailThread {
 	info := gmailThread{repliedLast: gmailSentLast(thread), unread: map[string]bool{}}
-	for _, message := range thread.Get("messages").Array() {
+	messages := thread.Get("messages").Array()
+	if info.repliedLast != nil && *info.repliedLast {
+		for i := len(messages) - 1; i >= 0; i-- {
+			if !slices.Contains(gmailLabels(messages[i]), "DRAFT") {
+				info.lastSentSnippet = html.UnescapeString(messages[i].Get("snippet").String())
+				if ms := messages[i].Get("internalDate").Int(); ms > 0 {
+					date := time.UnixMilli(ms).UTC()
+					info.lastSentDate = &date
+				}
+				break
+			}
+		}
+	}
+	for _, message := range messages {
 		unread := false
 		for _, label := range message.Get("labelIds").Array() {
 			unread = unread || label.String() == "UNREAD"
@@ -390,14 +408,19 @@ func gmailThreadInfo(thread gjson.Result) gmailThread {
 	return info
 }
 
+func gmailLabels(message gjson.Result) []string {
+	var labels []string
+	for _, label := range message.Get("labelIds").Array() {
+		labels = append(labels, label.String())
+	}
+	return labels
+}
+
 // Whether the newest message in a thread, drafts aside, is one the account sent
 func gmailSentLast(thread gjson.Result) *bool {
 	messages := thread.Get("messages").Array()
 	for i := len(messages) - 1; i >= 0; i-- {
-		var labels []string
-		for _, label := range messages[i].Get("labelIds").Array() {
-			labels = append(labels, label.String())
-		}
+		labels := gmailLabels(messages[i])
 		if !slices.Contains(labels, "DRAFT") {
 			sent := slices.Contains(labels, "SENT")
 			return &sent
